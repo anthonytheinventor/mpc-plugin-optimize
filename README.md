@@ -138,7 +138,7 @@ The guide also stands alone as reading for anyone who writes DSP for these machi
 <summary><b>What the scripts need</b></summary>
 <br>
 
-- a Linux shell (WSL on Windows) with `zig`, `qemu-arm` 8.1 or later, `nm`, `awk` and `c++filt`
+- a Linux shell (WSL on Windows) with `zig`, `qemu-arm` 8.1 or later, `nm`, `readelf`, `awk` and `c++filt`
 - a checkout of the MPC Plugin SDK
 - for the Open MPC bench: `curl`, `ssh` and `scp`, and an MPC with developer mode on
 
