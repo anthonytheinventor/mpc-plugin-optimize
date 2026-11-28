@@ -121,6 +121,7 @@ Everything lives in `skills/mpc-plugin-optimize/`.
 | File | What it does |
 |---|---|
 | `SKILL.md` | The method: what Claude asks first, the measuring loop, when to stop. |
+| `ports.md` | What changes for a plugin with its own build: a port, several source files, an engine in another language. Claude reads it only then. |
 | `reference.md` | The guide: cycle costs timed on an MPC One+, compiler behavior, the cache budget, NEON rules, how CPU benches behave. Each figure carries a tag that says where it came from. |
 | `scripts/count.sh` | Counts the instructions each audio block runs in the 32-bit ARM build, under an emulator, and reports how long the run has left. |
 | `scripts/profile.sh` | Shows which functions a costly block spent its instructions in, beside a typical block. |
