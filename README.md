@@ -171,6 +171,11 @@ fonts.
 
 </details>
 
+## Tip jar
+
+This skill is free. If it saves your plugin some CPU, you can leave a tip at
+[ko-fi.com/anthonytheinventor](https://ko-fi.com/anthonytheinventor).
+
 ## License
 
 MIT. See [LICENSE](LICENSE). The pictures use Roboto (Apache 2.0).
