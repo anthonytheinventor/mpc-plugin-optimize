@@ -891,6 +891,43 @@ are documented or inferred, and the costs in section 1 apply per voice.
 - **Link-time optimization changes inlining decisions.** Recheck the hot paths after turning it on or
   off.
 
+### When the compiler runs out of registers
+
+A step that solves a circuit, a large filter or a feedback network can hold 60 values or more at once,
+against 32 d registers (16 q). The compiler then spends its instructions moving values in and out of
+memory. Writing that one step in assembly, with the registers chosen by hand, can halve it.
+
+- **Spot it.** Sort the hot step's instructions into arithmetic and the rest (loads, stores, moves,
+  address math). In one plugin's two solvers a step was about 480 instructions, perhaps half of them
+  arithmetic, and about 1770, of which 620 were arithmetic (counted).
+- **Try C++ first.** Put two like calculations in one four-lane vector, keep the state in a ring
+  instead of shifting it along, hold coefficients in the order the step uses them, and copy what the
+  step needs into locals. The first solver fell from 480 to 350 instructions a step that way. The same
+  step in assembly took 216, and the mode went from 1824 to about 1270 per frame (counted). The second,
+  restructured and in assembly together, fell from 7608 to 2571 (counted).
+- **Expect less in time than in counts.** Much of what goes is loads, which the processor can run beside
+  arithmetic (section 2). No such step has been timed on a device yet: time yours before you promise
+  a figure.
+- **Write one step, for arm32 only.** Put it in a header as inline assembly behind `#if defined(__arm__)`,
+  and keep the C++ for the 64-bit models, for the desktop, and as the version to check against. Add a
+  compile switch that turns the assembly off.
+- **Lay out the coefficients in order of use** and load them in runs with `vldm` through one moving
+  pointer. Guard every offset the assembly relies on with `static_assert(offsetof(...))`.
+- **Keep the bits.** Use the instruction the compiler used for each operation: `vmla.f32` rounds twice,
+  `vfma.f32` once (section 5). Name every register written in the clobber list, with `"cc"` and
+  `"memory"`.
+- **Count the rare branches before you leave them in C++.** In one solver a case that looked rare ran often
+  at the start of a loud sound, and going back to C++ for it brought the worst block to 81 %
+  of a core; in assembly too, the block took 44 % (counted).
+- **Prove it on arm32.** Build once with the assembly and once with the switch off, render many settings
+  with both under the emulator, and compare every byte. Count that each path was reached. Change one
+  instruction on purpose and see the check fail.
+- **For a long step, write a generator.** Sources with named registers and a small register allocator
+  that writes the header beat allocating 300 instructions by hand, and make the next change possible.
+  Keep the generator in the project.
+- **The price is upkeep.** Every later change to that arithmetic has to be made twice. Say so in the
+  code, and freeze the algorithm first.
+
 ## 11. Denormals and the FPU mode
 
 - **NEON arithmetic always flushes denormals to zero** on 32-bit ARM, whatever the mode bit says

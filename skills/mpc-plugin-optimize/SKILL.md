@@ -259,8 +259,8 @@ call every result a count, not a speedup.
     margin is a reason to check with the owner, not to stop early: cheap savings still on the list
     are worth taking, since several instances multiply them.
 
-**When the list is empty and the plugin is still too slow,** two kinds of larger step remain. Both
-go to the owner with an estimate before any code is written.
+**When the list is empty and the plugin is still too slow,** three kinds of larger step remain. Each
+goes to the owner with an estimate before any code is written.
 
 - **Build settings,** tried last, once the code changes are in, each behind the bit check and timed
   on the device. A plugin of several source files or libraries can gain from link-time
@@ -269,6 +269,11 @@ go to the owner with an estimate before any code is written.
   instrumented (the same source files, the same flags), link the harness to them, run the
   scenarios users reach, and rebuild with the profile. Either changes how the release is built,
   and the profile run becomes a step of every release, so the owner decides.
+- **Assembly for one hot step (arm32).** Consider it when one step of the loop holds far more values
+  than the 32 d registers, and most of its instructions are loads, stores and address math. It keeps
+  the bits. In one plugin it took a step from about 350 instructions to 216 after C++ had run out of
+  ideas (counted). The price is arithmetic that lives in two places. Section 10, "When the compiler
+  runs out of registers", says how to spot the case, what to try first, and how to prove the result.
 - **A different structure.** Size each idea from the profile first: it saves at most the share of
   the block that the moved or skipped work takes now. Compute slow-moving values (a filter design,
   a shape, an envelope target) at a lower rate and interpolate between them. Move work that may
