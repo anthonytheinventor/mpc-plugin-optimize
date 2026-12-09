@@ -38,6 +38,10 @@ before it touches your code, so every choice fits the processor your plugin runs
   rounding.
 - **What the compiler leaves behind.** With the SDK's flags the compiler leaves float loops scalar,
   and calls such as `fminf` and `floorf` become library calls. Claude finds both in the assembly.
+- **Registers.** The chip has 32 NEON registers. When one step of a loop holds far more values than
+  that, the compiler spends most of its instructions moving them in and out of memory. Claude can
+  write that one step in assembly, keep the bits the same, and leave the C++ in place for the 64-bit
+  models.
 - **The cache budget.** The data a block touches should fit in about 24 KB of the 32 KB L1 cache.
   Claude weighs a lookup table against plain math with that in mind.
 - **Float modes.** Claude knows which float mode the MPC host runs in, and how NEON and scalar code
