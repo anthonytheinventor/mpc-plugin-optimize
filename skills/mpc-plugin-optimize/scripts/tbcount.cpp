@@ -14,6 +14,9 @@
 //               a first line "blocks <n>", then "<hex address> <count>" per instruction address
 //   -p <file>   keep the number of the audio block reached in this file (for status.txt)
 //   -t          count the plugin's other threads too (every "Trace <n>:" line between the markers)
+//   -f          take ARM or Thumb from the flags the emulator logs with each block (bit 23 of the first
+//               field), for a program that runs code of shared libraries, whose files hold no
+//               mapping symbols
 //   -n <hex>    the entry address in the program file, for a program built to load at a movable
 //               address (a static position-independent executable). With "page" added to the -d list the
 //               emulator logs the entry address it really used; the difference between the two is
@@ -36,6 +39,7 @@ struct Tb
     std::vector<uint32_t> each;        // executions inside each named block (-e), one per named block
     uint64_t sum = 0;                  // executions inside the summed blocks (-u)
     bool known = false;
+    std::string raw;                   // -f: the listing, kept until the block first runs and its flags say ARM or Thumb
 };
 static std::unordered_map<uint32_t, Tb> tbs;
 static std::vector<std::pair<uint32_t, char>> modes;     // mapping symbols, sorted by address
@@ -52,13 +56,14 @@ static int hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c 
 int main(int argc, char** argv)
 {
     const char *countsPath = nullptr, *symPath = nullptr, *eachPath = nullptr, *sumPath = nullptr, *progPath = nullptr;
-    bool allThreads = false, haveEntry = false;
+    bool allThreads = false, haveEntry = false, useFlags = false;
     uint32_t fileEntry = 0;
     int a = 1;
     for (; a < argc && argv[a][0] == '-'; ++a)
     {
         const char o = argv[a][1];
         if (o == 't') { allThreads = true; continue; }
+        if (o == 'f') { useFlags = true; continue; }
         if (a + 1 >= argc) return 2;
         const char* v = argv[++a];
         if (o == 'n') { fileEntry = (uint32_t)std::strtoul(v, nullptr, 16) & ~1u; haveEntry = true; continue; }
@@ -91,6 +96,26 @@ int main(int argc, char** argv)
     int cur = -1;                      // the place of the current audio block in the named list, or -1
     bool inSum = false, open = false;
 
+    auto decode = [&](Tb& t, const std::string& hex, bool thumb)
+    {
+        const size_t n = hex.size() / 2;
+        t.len.clear();
+        // Code whose length is no multiple of four is Thumb whatever the mapping symbols say (the
+        // emulator's own signal-return stub, say).
+        if (thumb || n % 4 != 0)
+            for (size_t i = 0; i < n;)
+            {
+                if (i + 1 >= n) { bad = true; break; }
+                const int hi = hexv(hex[2 * i + 2]) * 16 + hexv(hex[2 * i + 3]);   // the second byte: the high half
+                const int l = (hi & 0xf8) >= 0xe8 ? 4 : 2;
+                if (i + (size_t)l > n) { bad = true; break; }
+                t.len.push_back((uint8_t)l);
+                i += (size_t)l;
+            }
+        else
+            t.len.assign(n / 4, 4);
+        t.known = !t.len.empty();
+    };
     auto closeListing = [&]()
     {
         if (!listing) return;
@@ -100,21 +125,10 @@ int main(int argc, char** argv)
         t.len.clear();
         if (!bytes.empty())
         {
-            const size_t n = bytes.size() / 2;
-            // Thumb where the mapping symbols say so, and for code outside them whose length is no
-            // multiple of four (the emulator's own signal-return stub, say).
-            if (thumbAt(first) || n % 4 != 0)
-                for (size_t i = 0; i < n;)
-                {
-                    if (i + 1 >= n) { bad = true; break; }
-                    const int hi = hexv(bytes[2 * i + 2]) * 16 + hexv(bytes[2 * i + 3]);   // the second byte: the high half
-                    const int l = (hi & 0xf8) >= 0xe8 ? 4 : 2;
-                    if (i + (size_t)l > n) { bad = true; break; }
-                    t.len.push_back((uint8_t)l);
-                    i += (size_t)l;
-                }
-            else
-                t.len.assign(n / 4, 4);
+            // Another thread's lines can stand between a listing and the block's first run, so with
+            // -f the listing waits for the line of its own block.
+            if (useFlags) { t.raw = bytes; t.known = false; ++listed; return; }
+            decode(t, bytes, thumbAt(first));
         }
         else                            // one instruction per listed line
             for (size_t i = 0; i < perLine.size(); ++i)
@@ -135,6 +149,11 @@ int main(int argc, char** argv)
             if (s == nullptr) continue;
             const uint32_t pc = (uint32_t)std::strtoull(s + 1, nullptr, 16);
             auto it = tbs.find(pc);
+            if (it != tbs.end() && !it->second.raw.empty())
+            {
+                decode(it->second, it->second.raw, (std::strtoul(b + 1, nullptr, 16) & 0x00800000ul) != 0);
+                it->second.raw.clear();
+            }
             if (it == tbs.end() || !it->second.known) { bad = true; continue; }
             Tb& t = it->second;
             const uint64_t k = t.len.size();

@@ -33,6 +33,12 @@ other plugin, you build the harness and hand the result to the scripts.
   `count.sh` and `profile.sh`) and in `RENDER_OLD` and `RENDER_NEW` (for `bitcheck.sh`), with `-`
   for the arguments those scripts then do not use. For `scan.sh`, write the assembly with the
   release's compiler and name the file in `SCAN_ASM`. Thumb builds work.
+- **The MPC's math functions.** A harness linked statically carries its own. To use the MPC's
+  instead (SKILL.md, "Check the tools"), name the plugin's arm32 library `drive-mpc.so`, build the
+  small host beside it, and give `count.sh`, `profile.sh` or `devtime.sh` the host:
+  `zig c++ -O2 -std=c++17 -pthread -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 -I<scripts>
+  <scripts>/drive.cpp drive-mpc.so '-Wl,-rpath,$ORIGIN' -o drive-mpc`. This also times the library you
+  ship, as it is. Keep its symbols for `profile.sh`.
 - **An engine in another language.** The harness needs only `VSTPluginMain` from the plugin, so an
   engine written in Rust, C or generated code links in as its static library beside the wrapper's
   objects, built with the release's own target and optimization settings. A harness linked as a
@@ -62,6 +68,13 @@ other plugin, you build the harness and hand the result to the scripts.
   verdict; that time is still taken from the device, so report it beside the verdict. With such
   threads the bench's `peak` column, the output level, can differ between two runs of one build,
   so it cannot show that two builds sound the same; `bitcheck.sh` is the proof.
+- **An engine paced by the clock.** Some engine threads make audio at real-time speed, however fast
+  the process call comes: look for a sleep or a timer in the thread's loop. `drive` and the Open MPC
+  bench call blocks back to back, so almost no real time passes and both show far too little: the
+  bench read under 1 % for a JV-880 port whose engine thread took 20.8 % of a core while playing
+  (documented, its `BENCH.md`). For such an engine, read the thread's own CPU time on the device
+  during real playback, with the owner's agreement: its ticks in `/proc/<pid>/task/<tid>/stat`,
+  twice, some seconds apart. Report that figure, not `threads%`.
 - **Count what the host block costs.** In some wrappers a parameter write does real work at once
   (formatting text, searching a table). Set `MPC_OPT_MARK=all` so the counts and times include it.
   A wrapper that reads the clock in that path can make the same block differ between two passes

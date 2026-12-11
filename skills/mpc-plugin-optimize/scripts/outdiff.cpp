@@ -307,9 +307,14 @@ int main(int argc, char** argv)
     }
     if (all.peakAt >= 0)
     {
-        size_t q = 0;
-        while (q + 1 < ph.size() && all.peakAt >= ph[q + 1].start) ++q;
-        std::printf("  largest difference %s dB at byte %ld, in phase %s\n", db(all.peak).c_str(), all.peakAt, ph[q].name.c_str());
+        // The bad input values are left out here too: their huge samples would be the largest every time.
+        int q = -1;
+        for (size_t i = 0; i < ph.size(); ++i)
+            if (ph[i].name.compare(0, 9, "bad input") != 0 && acc[i].peakAt >= 0 && (q < 0 || acc[i].peak > acc[(size_t)q].peak)) q = (int)i;
+        if (q >= 0)
+            std::printf("  largest difference %s dB at byte %ld, in phase %s (bad input values left out)\n", db(acc[(size_t)q].peak).c_str(), acc[(size_t)q].peakAt, ph[(size_t)q].name.c_str());
+        else
+            std::printf("  the only differences are in the phase with bad input values\n");
     }
     std::printf("  samples where one build is not finite and the other disagrees: %ld\n", all.nonFinite);
     return 0;

@@ -26,9 +26,12 @@
 // time, the plugin does work on a thread of its own, and that line is its cost. The wall-clock line
 // includes everything on the core; a large gap to the others means the core is shared.
 // MPC_OPT_SILENT=1 feeds silence in place of noise: the idle scenario of an effect.
+// MPC_OPT_BLOCK=32 runs blocks of 32 frames in place of 128 (1 to 512). Work done once per block weighs
+// four times as much there. The 200 warm-up blocks are then a quarter as long, so run more blocks.
 // The harness sets flush-to-zero on arm32, as the 32-bit MPC host does; MPC_OPT_FZ=0 leaves it off.
 // It hands the plugin the same buffers for input and output, as the MPC host does; MPC_OPT_INPLACE=0
 // gives it separate ones.
+// MPC_OPT_MAPS=<file> saves where the system loaded the plugin and the libraries (for profile.sh).
 // A plugin that is not one SDK source file: compile this file without SRC and link the plugin's own
 // objects (see SKILL.md, "Ports"). -DMPC_OPT_ABI='"<its VST2 header>"' uses the plugin's header;
 // without it the harness uses its own vst2_min.h.
@@ -140,7 +143,18 @@ static void report(const char* what, std::vector<int64_t>& ns, int Warm, int Blo
 
 int main(int argc, char** argv)
 {
-    enum { N = 128, Warm = 200 };
+    enum { MaxN = 512, Warm = 200 };
+    const char* blockEnv = getenv("MPC_OPT_BLOCK");
+    const int N = blockEnv != nullptr && blockEnv[0] != 0 ? atoi(blockEnv) : 128;
+    if (N < 1 || N > MaxN) { std::fprintf(stderr, "MPC_OPT_BLOCK must be 1 to %d frames\n", (int)MaxN); return 2; }
+    if (const char* mapsPath = getenv("MPC_OPT_MAPS"))
+        if (FILE* in = std::fopen("/proc/self/maps", "r"))
+        {
+            FILE* out = std::fopen(mapsPath, "w");
+            for (int c; out != nullptr && (c = std::fgetc(in)) != EOF;) std::fputc(c, out);
+            if (out != nullptr) std::fclose(out);
+            std::fclose(in);
+        }
     hostFpuMode();
     AEffect* e = VSTPluginMain((audioMasterCallback)hostCb);
     hostTime.sampleRate = 44100.0; hostTime.tempo = 120.0; hostTime.tsNum = 4; hostTime.tsDen = 4;
@@ -222,7 +236,7 @@ int main(int argc, char** argv)
     if ((e->flags & (1 << 8)) != 0 && !notes)
         std::fprintf(stderr, "this is an instrument and the events hold no notes: the run measures silence\n");
 
-    static float L[N], R[N], oL[N], oR[N];
+    static float L[MaxN], R[MaxN], oL[MaxN], oR[MaxN];
     float* in[2] = { L, R };
     float* out[2] = { inplace ? L : oL, inplace ? R : oR };
     std::vector<int64_t> cpu(Blocks), wall(Blocks), proc(Blocks);

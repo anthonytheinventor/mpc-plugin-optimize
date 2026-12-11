@@ -34,12 +34,38 @@ Ask the owner, or find out from the project, and write the answers down:
    Under every answer, a change that alters the output goes on the candidate list with its estimate,
    so the owner sees what is on offer. Never keep one without the owner's yes to that change.
 2. **What is the complaint?** Dropouts and bench failures are worst-block problems. A high meter with
-   several instances is a steady-cost problem. They have different fixes.
+   several instances is a steady-cost problem. They have different fixes. Ask which buffer size the
+   complaint is about: work done once per block weighs four times as much at 32 frames as at 128.
+   If the owner asks only for the cause, do steps 1 to 3 without editing anything, report the cause
+   and the candidates with their estimates, and stop.
 3. **What must never change?** Parameter ids, parameter order and the plugin's `uid` are permanent in
    any SDK plugin. Leave them alone.
 4. **Which code may be edited?** Read the project's own rules (README, contributing notes, agent
    instructions) for code it keeps unmodified from another project. If the cost sits in such code,
    ask before editing it, and record the change the way the project asks.
+
+## Check the tools
+
+Run `preflight.sh <sdk>` before the first measurement on a machine. It takes a few seconds, installs
+nothing, and ends with READY or NOT READY; each line marked MISSING or FAILED says how to fix it.
+
+- **NOT READY:** stop there. Show the owner the install commands, and run one only with their yes. Do
+  not work around a missing tool or measure with part of the set.
+- **Optional tools missing:** go on, and tell the owner what is lost without them.
+- **Timing on an MPC planned, and agreed with the owner:** add its address
+  (`preflight.sh <sdk> <mpc-ip>`) to check that it answers.
+
+A plugin with its own build (`ports.md`) may have no SDK folder: leave the argument out.
+
+**The MPC's math functions.** An SDK release carries some math functions and calls others in the
+MPC's C library, where they round and cost differently: in MPC OS 3.10.1 `tanhf` gave another last
+digit on 4 to 38 % of inputs and ran about 40 instructions more per call (counted). With a copy of
+that library on this computer, `count.sh`, `profile.sh` and `bitcheck.sh` run the plugin as a
+release with the MPC's own functions. `getlib.sh <mpc-ip>` makes the copy once: it reads seven files
+over `ssh` and changes nothing there. Offer it when `count.sh` notes that the plugin calls such
+functions, and run it only with the owner's agreement. The files are firmware: never put them in a
+project or a release. Compare counts only with counts made the same way: take the baseline again
+after `getlib.sh`.
 
 ## The loop
 
@@ -76,6 +102,10 @@ call every result a count, not a speedup.
      notes), since idle instances multiply in a project;
    - each copy of the sample loop that users reach, where the plugin compiles one per combination
      of stages: a copy without a scenario has no row in the survey;
+   - each one-shot trigger (`drive list` marks it momentary), fired from an events file, since the
+     random sweep leaves triggers out;
+   - with `MPC_OPT_BLOCK=32`, where the complaint is dropouts or a small buffer: steady state and the
+     costliest scenarios again, in folders of their own;
    - for an instrument, `chord` events: one voice, and every voice sounding with a `restrike`. Take
      the voice count from the engine's code and its voice setting, not the README: the limit the
      code allows is the one a project can reach.
@@ -168,15 +198,21 @@ call every result a count, not a speedup.
      and those flags (`ports.md`). Under such flags a hoist, a cache, even an `if`
      around an unchanged loop can change the bits of its function, so treat nothing as bit-exact
      until the check says so.
+   - **Math functions.** A release calls some of the MPC's own, and those can round differently from
+     the ones a self-contained test program carries. The arm32 line says which were used. With the
+     MPC's library (`getlib.sh`) the proof covers them. Without it, moving or caching a math call is
+     still proven, but replacing one that `count.sh` names in its note (`tanhf`, `atan2f`, `cbrtf`
+     and the like) with other code is not, even when it prints IDENTICAL: treat that as a change
+     that alters the output.
 
    *A change that alters the output* is run with `MPC_OPT_HOLD=20`, which adds held programs of 20
    seconds each. The script prints DIFFERENT and two tables.
    - The first gives, per phase, the level of the output, the RMS and the peak of the difference in
-     dB relative to full scale, how far the difference is below the output, and the share of
-     samples that differ. Record the largest peak, the smallest
+     dB relative to full scale, how far the difference is below the output, and the share of samples
+     that differ. Record the largest peak outside the phase with bad input values, the smallest
      "diff below out", and the count of samples where one build is not finite and the other
-     disagrees, which must be 0. For scale, the rounding noise of a 16-bit file is about 98 dB
-     below a full-scale sine, and of a 24-bit one about 146 dB.
+     disagrees, which must be 0. For scale, the rounding noise of a 16-bit file is about 98 dB below
+     a full-scale sine, and of a 24-bit one about 146 dB.
    - In the held phases compare the difference in the first and the last quarter: a figure that
      rises means the error feeds back and grows, and the short phases understate it. Each held
      phase sets every parameter to its start-up value, then the program, then `MPC_OPT_HOLD_SET`.
@@ -225,7 +261,10 @@ call every result a count, not a speedup.
 8. **Time it on the device** when one is available: the old and new builds of the scenario the
    change was meant for, alternating, three runs each (step 9). Do this for each kept change, or for
    a batch of two or three small ones; a long list timed only at the end cannot be untangled.
-   - **Keep** a change the device shows as faster and that passed step 6.
+   - **Keep** a change the device shows as faster and that passed step 6. Judge it by the figure the
+     change was meant to lower: the mean for a steady cost, the 99th percentile and the worst block
+     for a dropout. The worst block varies most from run to run, so believe a difference there only
+     when the ranges do not overlap. If another figure got clearly worse, tell the owner.
    - A change that lowers the count but not the time is not a win: keep it only if the code is no
      harder to read and nothing else got slower, and report it as "no measured gain".
    - Revert anything that is slower, and note in the log that it was tried.
@@ -246,15 +285,17 @@ call every result a count, not a speedup.
      plugin has a place for it, offer a third way: put the change behind a new setting whose
      default keeps the old bits, so saved projects sound the same. Revert the change unless the
      answer is yes.
-9. **How to time on the device.** Do not copy files to an MPC or restart its app without the
-   owner's agreement. Give `devtime.sh` the MPC's address and the old and new `drive` programs
-   (`count.sh` leaves each as `<out>/drive`), with the same events file as the count to force the
-   mode under test. It copies both to a new folder under `/tmp` on the MPC, runs them alternately
-   pinned to one core, deletes the folder, and prints the thread CPU time of every run and the mean
-   of each build. Give it the same build twice first to learn the run-to-run spread; a difference
-   inside that spread is no difference. For a plugin that is, or will be, in the Open MPC catalog,
-   finish the whole job with that catalog's own bench on the built `.so`, old and new
-   (`openmpc-bench.sh`). Its verdict (PASS, WARN or FAIL) is the one that counts there.
+9. **How to time on the device.** Do not copy files to an MPC or restart its app without the owner's
+   agreement. Give `devtime.sh` the MPC's address and the old and new `drive-mpc` programs
+   (`count.sh` leaves each as `<out>/drive-mpc`, built like a release), with the same events file
+   and `MPC_OPT_BLOCK` as the count, to force the mode under test. It copies both to a new folder
+   under `/tmp` on the MPC, runs them alternately pinned to one core, deletes the folder, and prints
+   the thread CPU time of every run, then the mean, the 99th percentile and the worst block of each
+   build. INCOMPLETE means a run gave no time: find out why and run it again. Give it the same build
+   twice first to learn the run-to-run spread; a difference inside that spread is no difference. For
+   a plugin that is, or will be, in the Open MPC catalog, finish the whole job with that catalog's
+   own bench on the built `.so`, old and new (`openmpc-bench.sh`). Its verdict (PASS, WARN or FAIL)
+   is the one that counts there.
 10. **Stop** when the candidate list holds nothing above the 2 % rule. Reaching the limit with
     margin is a reason to check with the owner, not to stop early: cheap savings still on the list
     are worth taking, since several instances multiply them.
@@ -284,10 +325,10 @@ goes to the owner with an estimate before any code is written.
   applies to each. A background thread's time still comes out of the same four cores the MPC
   app uses, so report it with the rest.
 
-**Report,** for every scenario, the device time before and after (or say plainly that there was no
-device), the instruction counts before and after, what was changed, what was tried and reverted, the
-filled `coverage.md`, how bit-identity was proven, and which claims are measured and which are
-reasoned. List every candidate that changes the output on its own: the saving (measured or
+**Report,** for every scenario and block size, the device time before and after (or say plainly that
+there was no device), the instruction counts before and after, what was changed, what was tried and
+reverted, the filled `coverage.md`, how bit-identity was proven, and which claims are measured and
+which are reasoned. List every candidate that changes the output on its own: the saving (measured or
 estimated), the size of the difference where it was measured, and the owner's answer or "not yet
 asked".
 
@@ -295,25 +336,28 @@ asked".
 
 They are in `scripts/` beside this file (in Claude Code, `${CLAUDE_SKILL_DIR}/scripts`). They need a
 Linux shell (WSL on Windows) with `zig`, `qemu-arm` 8.1 or later, `nm`, `readelf`, `awk` and
-`c++filt`. If `zig` is not on the path, set `ZIG="python3 -m ziglang"` with the SDK's zig
-environment active. When WSL is started from Git Bash, put `MSYS_NO_PATHCONV=1` in front of `wsl`,
-or Git Bash rewrites the `/mnt/c/...` paths. The comment at the top of each script lists its
-options; read it before the first use.
+`c++filt`, which `preflight.sh` checks. If `zig` is not on the path, set `ZIG="python3 -m ziglang"`
+with the SDK's zig environment active. When WSL is started from Git Bash, put `MSYS_NO_PATHCONV=1`
+in front of `wsl`, or Git Bash rewrites the `/mnt/c/...` paths. The comment at the top of each
+script lists its options; read it before the first use.
 
-**One output folder per scenario.** A scenario is one combination of `k`, block count and events
-file: steady state, each heavy mode held on, the random-parameter run. A folder's build and
-`counts.txt` belong to one scenario, so give each its own (`out/steady`, `out/hq-on`, `out/k4`) and
-pass it to `count.sh` and `profile.sh` for that scenario. `scan.sh` does not depend on the scenario;
-run it once into any of them. `coverage.sh` takes all the folders at once. Scenarios in separate
-folders can run at the same time, one emulator per processor core. Build once for all of them:
-count the first, then give the others `DRIVE_BIN=<first folder>/drive` (with `-` for the two
-arguments the script then does not use), so nothing compiles while they run. Start each as a
-background job and wait for the jobs to exit (the shell's `wait`); do not write a loop that polls
-for an output file, since a run that failed never writes it and the loop never ends.
+**One output folder per scenario.** A scenario is one combination of `k`, block count, block size
+and events file: steady state, each heavy mode held on, the random-parameter run. A folder's build
+and `counts.txt` belong to one scenario, so give each its own (`out/steady`, `out/hq-on`, `out/k4`)
+and pass it to `count.sh` and `profile.sh` for that scenario. `scan.sh` does not depend on the
+scenario; run it once into any of them. `coverage.sh` takes all the folders at once. Scenarios in
+separate folders can run at the same time, one emulator per processor core. Build once for all of
+them: count the first, then give the others `DRIVE_BIN=<first folder>/drive`, or `drive-mpc` with
+the MPC's library (with `-` for the two arguments the script then does not use), so nothing compiles
+while they run. Start each as a background job and wait for the jobs to exit (the shell's `wait`);
+do not write a loop that polls for an output file, since a run that failed never writes it and the
+loop never ends.
 
 | File | Use |
 |---|---|
-| `count.sh <sdk> <plugin.cpp> [k] [blocks] [out]` | Instructions per block for the arm32 build under the emulator. `k` is the number of parameters set to random values before each block (0 = steady state). Prints the median, the 90th and 99th percentiles per frame and the largest block; writes `counts.txt`. Runs 400 blocks in steady state and 1000 with `k` above 0; the first 200 are warm-up. `MPC_OPT_EVENTS` names an events file. `MPC_OPT_THREADS=all` counts the plugin's other threads too. |
+| `preflight.sh [sdk] [mpc-ip]` | Checks the tools, their versions and the SDK folder, then builds a tiny plugin and counts it, which proves the tools work together. Lists what is missing, what is lost without it and how to get it. With an address it also checks over `ssh` that the MPC answers and is a 32-bit model; it copies nothing there. Exit code 0 when ready, 2 when not. |
+| `getlib.sh <mpc-ip> [folder]` | Copies the MPC's C library to this computer ("Check the tools"). `MPC_OPT_LIB=none` turns it off, `MPC_OPT_LIB=<folder>` names another copy. |
+| `count.sh <sdk> <plugin.cpp> [k] [blocks] [out]` | Instructions per block for the arm32 build under the emulator. `k` is the number of parameters set to random values before each block (0 = steady state). Prints the median, the 90th and 99th percentiles per frame and the largest block; writes `counts.txt`. Runs 400 blocks in steady state and 1000 with `k` above 0; the first 200 are warm-up. `MPC_OPT_EVENTS` names an events file. `MPC_OPT_THREADS=all` counts the plugin's other threads too. `MPC_OPT_BLOCK=32` runs blocks of 32 frames in place of 128, here and in every script that runs `drive`; give each size its own folder. Leaves two builds: `drive` (self-contained) and `drive-mpc` with `drive-mpc.so` (the plugin as a release), and says which it counted. |
 | `profile.sh <sdk> <plugin.cpp> [k] [blocks] [out] [block ...]` | Attributes every instruction of the largest block (or of each block number given) to a function and prints the 15 largest, each with its share of the block and the difference from the median block. Name several costly blocks from `counts.txt` in one call: each call is one more pass under the emulator, about as long as the count. It reuses the build and counts from `count.sh` in the same `out` folder while `k`, the block count, the events file and the sources are unchanged, and saves the profile as `profile_k<k>.txt`, or `profile_k<k>_<events file name>.txt`. Inlined code counts under the function it was inlined into. |
 | `lineprof.sh <sdk> <plugin.cpp> [k] [blocks] [out] [block ...]` | Instructions per frame by source line, for the blocks named or every block from 200 on, and the instruction mix (loads from the stack, stores to it, each other kind). One more pass under the emulator. Needs an `addr2line` that reads 32-bit ARM programs (`llvm-addr2line`, or the one in `binutils-arm-linux-gnueabihf`). |
 | `scan.sh <sdk> <plugin.cpp> [out]` | Compiles to arm32 assembly with the SDK's flags and prints the counts of the costly patterns for the 20 largest functions. Leaves `out.s` for reading and the counts for every function in `scan_all.txt`. `scan.awk` is its pattern counter. |
@@ -323,6 +367,7 @@ for an output file, since a run that failed never writes it and the loop never e
 | `drive.cpp` | The harness behind the counting scripts: includes the plugin's source and drives it like a host, answering the host's time request (120 BPM, playing). An events file acts at given blocks (block 0 sets the starting state): `<block> <parameter index or name> <value 0..1>`, `<block> program <n>`, and for instruments `<block> note <pitch>`, `off <pitch>`, `chord <count>`, `chordoff <count>` and `restrike <period>` (the last chord off and on again every so many blocks). That is how to hold a mode on, place a mode switch, or keep voices sounding. `drive list` prints the parameters and marks momentary ones; the random sweep leaves those out, and any named in `MPC_OPT_SKIP`. `MPC_OPT_MARK=all` counts and times parameter writes and events with the process call, as the Open MPC bench does. On a device it is a timing bench: `taskset 4 ./drive 0` for steady state, `taskset 4 ./drive 4` for four random parameters per block. It prints the thread's own CPU time, which leaves out other threads on the core, the CPU time of the whole process, which adds the plugin's other threads, and the wall-clock time (section 14). On arm32 it sets flush-to-zero before calling the plugin, as the 32-bit MPC host does (section 11; `MPC_OPT_FZ=0` leaves it off), and it hands the plugin the same buffers for input and output, as that host does (`MPC_OPT_INPLACE=0` for separate ones). |
 | `devtime.sh <mpc-ip> <old drive> <new drive> [k] [blocks] [rounds]` | Step 9. |
 | `tbcount.cpp` | The fast counter behind `count.sh`, `profile.sh` and `lineprof.sh`: the emulator runs whole translated blocks of code, and this program works out the instructions from the listing of each, for ARM and Thumb code. The scripts build it once. `MPC_OPT_SLOW=1` uses the older method of one log line per instruction: the same counts, several times slower. |
+| `mpclib.sh` | The two ways of building the harness, shared by the scripts. Not run by itself. |
 | `vst2_min.h` | The few VST2 declarations the harness needs when the plugin has no VST2 header to give it (`ports.md`). |
 | `openmpc-bench.sh <plugin-arm32.so> [device-ip] [bench args]` | Fetches the current CPU bench of the Open MPC catalog (`tools/bench.c` from [open-mpc/mpc-vst-plugins](https://github.com/open-mpc/mpc-vst-plugins), MIT license) and builds it unchanged for the 32-bit models. With a device address it runs it there on the built `.so`, from a new folder under `/tmp` that it deletes afterwards, on core 1 as the catalog's launcher does. `BENCH_DATA=<folder>` copies that folder's contents beside the plugin, for one that loads files from its own folder. `-p` sweeps every parameter, `-j` adds a JSON line. Read the `BENCH.md` it fetches for the current limits, since the catalog can change them. Needs `curl`, and `ssh` and `scp` for a device run. |
 

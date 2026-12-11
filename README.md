@@ -127,6 +127,8 @@ Everything lives in `skills/mpc-plugin-optimize/`.
 | `SKILL.md` | The method: what Claude asks first, the measuring loop, when to stop. |
 | `ports.md` | What changes for a plugin with its own build: a port, several source files, an engine in another language. Claude reads it only then. |
 | `reference.md` | The guide: cycle costs timed on an MPC One+, compiler behavior, the cache budget, NEON rules, how CPU benches behave. Each figure carries a tag that says where it came from. |
+| `scripts/preflight.sh` | Checks that your computer has the tools the other scripts need, proves they work together on a tiny plugin, and says how to get what is missing. |
+| `scripts/getlib.sh` | Copies the math library from your own MPC, so the counts and the sound check use the same functions your plugin does there. Optional. |
 | `scripts/count.sh` | Counts the instructions each audio block runs in the 32-bit ARM build, under an emulator, and reports how long the run has left. |
 | `scripts/profile.sh` | Shows which functions a costly block spent its instructions in, beside a typical block. |
 | `scripts/lineprof.sh` | Shows the cost by source line, for a plugin whose work sits in one large function. |
@@ -134,7 +136,7 @@ Everything lives in `skills/mpc-plugin-optimize/`.
 | `scripts/coverage.sh` | Lists every function that ran, with its costs, in a table Claude fills in. You see what it looked at. |
 | `scripts/bitcheck.sh` | Proves two versions give the same output bits on 32-bit ARM, or shows where they differ and how large the difference is in dB. It also says where in the spectrum a difference sits and flags an added tone, and it compares the read-outs and the saved state. |
 | `scripts/drive.cpp` | The small host program behind the counts. On an MPC it becomes the timing bench. An events file holds a mode on, places a mode switch, or plays notes into an instrument. |
-| `scripts/devtime.sh` | Times an old and a new build on your MPC, alternating, and says whether the difference is real. |
+| `scripts/devtime.sh` | Times an old and a new build on your MPC, alternating: the mean, the 99th percentile and the worst block, and whether each difference is real. |
 | `scripts/openmpc-bench.sh` | Fetches the CPU bench of the [Open MPC](https://github.com/open-mpc/mpc-vst-plugins) plugin catalog, builds it and runs it on your MPC, for the verdict that catalog uses. |
 
 The guide also stands alone as reading for anyone who writes DSP for these machines.
@@ -145,7 +147,11 @@ The guide also stands alone as reading for anyone who writes DSP for these machi
 
 - a Linux shell (WSL on Windows) with `zig`, `qemu-arm` 8.1 or later, `nm`, `readelf`, `awk` and `c++filt`
 - a checkout of the MPC Plugin SDK
-- for the Open MPC bench: `curl`, `ssh` and `scp`, and an MPC with developer mode on
+- to time on an MPC: `ssh` and `scp`, and an MPC with developer mode on
+- for the Open MPC bench: `curl` as well
+- optional: a copy of your MPC's math library, which `scripts/getlib.sh` makes
+
+`scripts/preflight.sh <sdk-dir>` checks the tools and says how to get any that are missing.
 
 </details>
 
@@ -154,6 +160,9 @@ The guide also stands alone as reading for anyone who writes DSP for these machi
 <br>
 
 ```
+cd skills/mpc-plugin-optimize
+scripts/preflight.sh <sdk-dir>                      # is everything here?
+scripts/getlib.sh <mpc-ip>                          # optional: use your MPC's own math library
 scripts/count.sh <sdk-dir> <plugin.cpp>             # steady state
 scripts/count.sh <sdk-dir> <plugin.cpp> 4           # four random parameters per block
 scripts/profile.sh <sdk-dir> <plugin.cpp> 4         # which functions the largest block ran
@@ -162,6 +171,8 @@ scripts/coverage.sh                                 # the table of everything th
 scripts/bitcheck.sh <sdk-dir> <old.cpp> <new.cpp>   # same output bits?
 scripts/openmpc-bench.sh <plugin-arm32.so> <mpc-ip> # Open MPC's bench, on the device
 ```
+
+The counts use blocks of 128 frames. Put `MPC_OPT_BLOCK=32` in front to see what a small buffer costs.
 
 Each script explains its options in the comment at its top.
 

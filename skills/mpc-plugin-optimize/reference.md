@@ -221,9 +221,12 @@ wrong mode without any other sign.
 // time, the plugin does work on a thread of its own, and that line is its cost. The wall-clock line
 // includes everything on the core; a large gap to the others means the core is shared.
 // MPC_OPT_SILENT=1 feeds silence in place of noise: the idle scenario of an effect.
+// MPC_OPT_BLOCK=32 runs blocks of 32 frames in place of 128 (1 to 512). Work done once per block weighs
+// four times as much there. The 200 warm-up blocks are then a quarter as long, so run more blocks.
 // The harness sets flush-to-zero on arm32, as the 32-bit MPC host does; MPC_OPT_FZ=0 leaves it off.
 // It hands the plugin the same buffers for input and output, as the MPC host does; MPC_OPT_INPLACE=0
 // gives it separate ones.
+// MPC_OPT_MAPS=<file> saves where the system loaded the plugin and the libraries (for profile.sh).
 // A plugin that is not one SDK source file: compile this file without SRC and link the plugin's own
 // objects (see SKILL.md, "Ports"). -DMPC_OPT_ABI='"<its VST2 header>"' uses the plugin's header;
 // without it the harness uses its own vst2_min.h.
@@ -335,7 +338,18 @@ static void report(const char* what, std::vector<int64_t>& ns, int Warm, int Blo
 
 int main(int argc, char** argv)
 {
-    enum { N = 128, Warm = 200 };
+    enum { MaxN = 512, Warm = 200 };
+    const char* blockEnv = getenv("MPC_OPT_BLOCK");
+    const int N = blockEnv != nullptr && blockEnv[0] != 0 ? atoi(blockEnv) : 128;
+    if (N < 1 || N > MaxN) { std::fprintf(stderr, "MPC_OPT_BLOCK must be 1 to %d frames\n", (int)MaxN); return 2; }
+    if (const char* mapsPath = getenv("MPC_OPT_MAPS"))
+        if (FILE* in = std::fopen("/proc/self/maps", "r"))
+        {
+            FILE* out = std::fopen(mapsPath, "w");
+            for (int c; out != nullptr && (c = std::fgetc(in)) != EOF;) std::fputc(c, out);
+            if (out != nullptr) std::fclose(out);
+            std::fclose(in);
+        }
     hostFpuMode();
     AEffect* e = VSTPluginMain((audioMasterCallback)hostCb);
     hostTime.sampleRate = 44100.0; hostTime.tempo = 120.0; hostTime.tsNum = 4; hostTime.tsDen = 4;
@@ -417,7 +431,7 @@ int main(int argc, char** argv)
     if ((e->flags & (1 << 8)) != 0 && !notes)
         std::fprintf(stderr, "this is an instrument and the events hold no notes: the run measures silence\n");
 
-    static float L[N], R[N], oL[N], oR[N];
+    static float L[MaxN], R[MaxN], oL[MaxN], oR[MaxN];
     float* in[2] = { L, R };
     float* out[2] = { inplace ? L : oL, inplace ? R : oR };
     std::vector<int64_t> cpu(Blocks), wall(Blocks), proc(Blocks);
@@ -982,8 +996,13 @@ memory. Writing that one step in assembly, with the registers chosen by hand, ca
   mode explicitly.
 - **Expect small differences across platforms.** The device fuses a scalar `a * b + c` into one
   rounding (compiled); an x86-64 baseline build used a separate multiply and add (compiled). The C
-  library's `sinf`, `expf` and so on differ. NEON code may have a different fallback on the desktop.
-  Flush mode differs unless the framework or your own code sets it on both. Compare against a tolerance.
+  library's `sinf`, `expf` and so on differ, and an SDK release mixes two: zig puts its own `sinf`,
+  `cosf`, `tanf`, `expf`, `logf` and their doubles into the library of nearly every plugin, while
+  `tanhf`, `atanf`, `atan2f`, `asinf`, `cbrtf`, `hypotf`, `powf` and theirs come from the MPC
+  (compiled, zig 0.17.1). `nm -D <plugin>.so` lists what a build takes from the MPC. With inputs of
+  -10 to 10, `tanhf` differed between the two in the last digit on 4 % and `powf` on none (counted).
+  NEON code may have a different fallback on the desktop. Flush mode differs unless the framework or
+  your own code sets it on both. Compare against a tolerance.
 
 ## 12. Oversampling
 
@@ -1109,7 +1128,7 @@ effect's builds repeated to within 0.1 points at the 99th percentile and under 1
 (device).
 
 The harness in section 2 is the same kind of test for use while you work, since it builds from source
-and also serves the instruction counts: copy the one static file to the device and run it on one core
+and also serves the instruction counts: copy the static file to the device and run it on one core
 with the number of parameters to randomize per block.
 
 ```
@@ -1118,9 +1137,9 @@ taskset 4 ./drive 4        # four random parameters per block
 MPC_OPT_EVENTS=/tmp/mode.txt taskset 4 ./drive 0     # steady state with a mode held on
 ```
 
-It prints two lines, each with the mean, the 99th percentile and the worst block as percent of a
-128-frame block: one timed with the thread's own CPU clock, as the Open MPC bench does, and one with
-the wall clock. Run old and new builds alternately (section 2).
+It prints three lines, each with the mean, the 99th percentile and the worst block as percent of a
+block (128 frames, or the size set in `MPC_OPT_BLOCK`): one timed with the thread's own CPU clock, as
+the Open MPC bench does, one with the CPU time of the whole process, and one with the wall clock. Run old and new builds alternately (section 2).
 
 **Read the thread CPU time.** The MPC app keeps running beside the harness, and its threads preempt
 an ordinary-priority process on the cores they use. The thread clock leaves that out; the wall clock
@@ -1139,7 +1158,7 @@ and 3 were the busy ones and core 0 had the worst single blocks (device). A plug
 thread of its own adds to the gap, since pinning the harness puts that thread on the same core: one
 effect plugin read 7.9 % at the 99th percentile by the thread clock and 19 % by the wall clock in
 steady state (device). So judge a change by the thread CPU time, pin to one core so the comparison is
-like for like, and treat a large gap between the two lines as a sign that the core is shared. The
+like for like, and treat a large gap between the thread and wall-clock lines as a sign that the core is shared. The
 worst block still varies from run to run, so compare several runs. About that kind of test:
 
 - **Switching cost dominates.** Every mode switch flips many times a second, and each flip lands on the

@@ -10,6 +10,7 @@
 # nobody looked at shows as an empty row.
 # Run profile.sh for steady state (k 0), for each heavy mode held on and for the random-parameter
 # run first, and scan.sh once. Library and harness functions are listed without scan counts.
+# Give folders of one block size only: the counts are per block.
 # Needs: awk, sort, c++filt.
 set -euo pipefail
 OUT=${1:-mpc-opt-out}
@@ -33,6 +34,6 @@ awk '
   BEGIN { print "| Function | Costly block (largest) | Median block (largest) | Size | Div/sqrt | f64 | Lib calls | Compares | Spills | Reloads | Verdict |"
           print "|---|---|---|---|---|---|---|---|---|---|---|" }
   { name = $4; gsub(/\|/, "\\|", name); printf "| `%s` | %d | %d | %s |  |\n", substr(name, 1, 120), $1, $2, $3; n++ }
-  END { printf "\n%d functions executed. Counts are instructions in one 128-frame block: the largest over the profiled blocks, and the largest median block over the scenarios.\n", n }
+  END { printf "\n%d functions executed. Counts are instructions in one block (128 frames, unless MPC_OPT_BLOCK set another size): the largest over the profiled blocks, and the largest median block over the scenarios.\n", n }
 ' > "$OUT/coverage.md"
 echo "wrote $OUT/coverage.md from ${#PROFILES[@]} profiles: $(grep -c '^| `' "$OUT/coverage.md") rows to fill in"

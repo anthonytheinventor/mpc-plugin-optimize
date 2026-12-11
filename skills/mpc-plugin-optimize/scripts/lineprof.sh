@@ -13,24 +13,29 @@
 # The program is built like count.sh's, with debug information added (drive-g in <out-dir>); the
 # script checks that its code is the same as the counted program's. DRIVE_BIN names a prebuilt
 # program instead, which must carry debug information (-g). MPC_OPT_EVENTS, MPC_OPT_SILENT,
-# MPC_OPT_MARK and MPC_OPT_SKIP work as in count.sh.
+# MPC_OPT_MARK, MPC_OPT_SKIP and MPC_OPT_BLOCK work as in count.sh.
+# It always runs the self-contained program: with the MPC's library in use (see count.sh), its total can
+# differ from count.sh's where the plugin calls math functions.
 # Each call is one more pass under the emulator; <out-dir>/status.txt shows how far it is.
 # Needs: what count.sh needs, plus an addr2line that reads 32-bit ARM programs (llvm-addr2line, or
 # arm-linux-gnueabihf-addr2line from binutils-arm-linux-gnueabihf; ADDR2LINE names another). The
 # instruction mix also needs llvm-objdump or arm-linux-gnueabihf-objdump, and is left out without.
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '2,20p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,22p' "$0"; exit 2; }
+command -v qemu-arm > /dev/null || { echo "qemu-arm is needed (8.1 or later): preflight.sh lists what is missing and how to get it"; exit 2; }
 SDK=$1; SRC=$2; K=${3:-0}; BLOCKS=${4:-}; OUT=${5:-mpc-opt-out}
 shift $(( $# < 5 ? $# : 5 ))
 PICKS="$*"
 HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/mpclib.sh"
 ZIG=${ZIG:-zig}
 TAG="k$K"; [ -z "${MPC_OPT_EVENTS:-}" ] || TAG="${TAG}_$(basename "${MPC_OPT_EVENTS%.*}")"
 [ -n "$BLOCKS" ] || { if [ "$K" -gt 0 ]; then BLOCKS=1000; else BLOCKS=300; fi; }
-AWK=awk; if command -v mawk > /dev/null; then AWK=mawk; fi
+AWK="awk"; if command -v mawk > /dev/null; then AWK=mawk; fi
 mkdir -p "$OUT"
 G="$OUT/drive-g"
 if [ -n "${DRIVE_BIN:-}" ]; then
+  ! is_pair "$DRIVE_BIN" || { echo "lineprof.sh needs a self-contained program: name drive, not drive-mpc"; exit 2; }
   [ "$DRIVE_BIN" -ef "$G" ] || cp "$DRIVE_BIN" "$G"
 else
   $ZIG c++ -O2 -g -std=c++17 -pthread -target arm-linux-musleabihf -mcpu=cortex_a17 -static \
@@ -112,9 +117,9 @@ NB=$(awk 'NR == 1 { print $2 }' "$OUT/hist_$TAG.txt")
 [ "${NB:-0}" -gt 0 ] || { echo "no blocks were added up (block numbers out of range?)"; exit 1; }
 tail -n +2 "$OUT/hist_$TAG.txt" > "$OUT/hist.tmp"
 cut -d' ' -f1 "$OUT/hist.tmp" | sed 's/^/0x/' | "$A2L" -e "$G" | sed 's/ (discriminator [0-9]*)//' > "$OUT/where.tmp"
-paste -d' ' "$OUT/hist.tmp" "$OUT/where.tmp" | awk -v n="$NB" '
+paste -d' ' "$OUT/hist.tmp" "$OUT/where.tmp" | awk -v n="$NB" -v fr="${MPC_OPT_BLOCK:-128}" '
   { w = $3; sub(/^.*\//, "", w); c[w] += $2; t += $2 }
-  END { printf "%.2f TOTAL\n", t / n / 128; for (w in c) printf "%.2f %s\n", c[w] / n / 128, w }' \
+  END { printf "%.2f TOTAL\n", t / n / fr; for (w in c) printf "%.2f %s\n", c[w] / n / fr, w }' \
   | sort -k1,1nr > "$OUT/lines_$TAG.txt"
 echo "k=$K: instructions per frame by source line, over $NB blocks (the 40 largest)"
 head -n 41 "$OUT/lines_$TAG.txt" | awk '{ printf "%10.2f  %s\n", $1, $2 }'
@@ -128,12 +133,12 @@ if [ -n "$OBJ" ]; then
     | awk -F'\t' '$1 ~ /^ *[0-9a-f]+: *$/ { a = $1; gsub(/[ :]/, "", a); printf "%s\t%s\t%s\n", a, $2, $3 }' > "$OUT/dis.tmp"
   echo
   echo "k=$K: instruction mix per frame (the 15 largest kinds)"
-  awk -F'\t' -v n="$NB" 'FNR == NR { m[$1] = $2; o[$1] = $3; next }
+  awk -F'\t' -v n="$NB" -v fr="${MPC_OPT_BLOCK:-128}" 'FNR == NR { m[$1] = $2; o[$1] = $3; next }
     { split($0, p, " "); a = p[1]; sub(/^0+/, "", a); k = m[a]; sub(/ +$/, "", k); if (k == "") k = "?"
       if (k ~ /^v?ldr/ && o[a] ~ /\[sp/) k = "load from the stack (" k ")"
       else if (k ~ /^v?str/ && o[a] ~ /\[sp/) k = "store to the stack (" k ")"
       c[k] += p[2] }
-    END { for (k in c) printf "%.2f\t%s\n", c[k] / n / 128, k }' "$OUT/dis.tmp" "$OUT/hist.tmp" \
+    END { for (k in c) printf "%.2f\t%s\n", c[k] / n / fr, k }' "$OUT/dis.tmp" "$OUT/hist.tmp" \
     | sort -k1,1nr > "$OUT/mix_$TAG.txt"
   head -n 15 "$OUT/mix_$TAG.txt" | awk -F'\t' '{ printf "%10.2f  %s\n", $1, $2 }'
   rm -f "$OUT/dis.tmp"
