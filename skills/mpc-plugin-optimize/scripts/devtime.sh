@@ -74,17 +74,20 @@ for R in $(seq 1 "$ROUNDS"); do
   done
 done
 ssh "${OPTS[@]}" "root@$IP" "$CMD" | tee "$OUT/devtime.txt"
-# Every run must have come back: a mean over some of them, or over more of one build, proves nothing.
+# Every round must have given one time for each build: a mean over some of them, or over one round
+# twice, proves nothing.
 awk -v want="$ROUNDS" '
-  ($3 == "old" || $3 == "new") && / CPU time: mean / {
-    b = $3; n[b]++
-    for (i = 4; i < NF; ++i) if ($i == "mean" || $i == "p99" || $i == "worst") {
-      k = b $i; x = $(i + 1) + 0; s[k] += x
+  $1 == "round" && ($3 == "old" || $3 == "new") && / CPU time: mean / {
+    b = $3; seen[$2 " " b]++
+    for (i = 4; i < NF; ++i) if (($i == "mean" || $i == "p99" || $i == "worst") && $(i + 1) ~ /^[0-9]+([.][0-9]+)?$/) {
+      k = b $i; x = $(i + 1) + 0; s[k] += x; got[$2 " " b]++
       if (!(k in lo) || x < lo[k]) lo[k] = x
       if (!(k in hi) || x > hi[k]) hi[k] = x } }
   END {
-    if (n["old"] != want || n["new"] != want) {
-      printf "INCOMPLETE: %d of %d old runs and %d of %d new runs gave a time, so there is no result\n", n["old"], want, n["new"], want; exit 1 }
+    split("old new", o2, " ")
+    for (r = 1; r <= want; ++r) for (j = 1; j <= 2; ++j) { k = r " " o2[j]
+      if (seen[k] != 1 || got[k] != 3) bad = bad (bad == "" ? "" : ", ") "round " r " " o2[j] (seen[k] > 1 ? " (more than one)" : "") }
+    if (bad != "") { printf "INCOMPLETE: no single valid time for %s, so there is no result\n", bad; exit 1 }
     printf "over %d rounds, in %% of a block (lowest to highest run):\n", want
     split("mean p99 worst", m, " ")
     for (j = 1; j <= 3; ++j) { a = "old" m[j]; c = "new" m[j]; o = s[a] / want; w = s[c] / want

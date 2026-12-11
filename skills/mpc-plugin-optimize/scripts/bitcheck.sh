@@ -9,7 +9,9 @@
 # then does the same for arm64 when qemu-aarch64 is installed (BITCHECK_ARM64=0 leaves that out).
 #   old-plugin.cpp   the untouched copy of the source kept in step 1 (its folder holds its headers)
 #   new-plugin.cpp   the changed source
-# Exit code 0 = identical on every target run, 1 = a difference, 2 = could not run or not repeatable.
+# Exit code 0 = identical on every target run, 1 = a difference, 2 = could not run or not repeatable,
+# 3 = the audio is identical, but the read-outs and saved state were not compared, so the check is
+# incomplete.
 # Control: the old build is run twice first. If its two outputs differ, the plugin does not repeat
 # itself (a parameter debounced against the clock, a thread, uninitialized memory), no comparison
 # means anything, and the script stops with exit code 2. Find the cause, or leave the parameter out
@@ -44,7 +46,7 @@
 # RENDER_OLD and RENDER_NEW; the first three arguments are then not used (give - for each).
 # Needs: zig (or ZIG="python3 -m ziglang"), qemu-arm, cmp. Linux or WSL.
 set -uo pipefail
-[ $# -ge 3 ] || { sed -n '2,45p' "$0"; exit 2; }
+[ $# -ge 3 ] || { sed -n '2,47p' "$0"; exit 2; }
 SDK=$1; OLD=$2; NEW=$3; OUT=${4:-mpc-opt-out}
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/mpclib.sh"
@@ -52,7 +54,7 @@ find_lib
 [ -z "${RENDER_OLD:-}${RENDER_NEW:-}" ] || LIB=   # programs built elsewhere are run as they are
 ZIG=${ZIG:-zig}
 mkdir -p "$OUT/bits"
-RESULT=0
+RESULT=0; INCOMPLETE=no
 measure() {  # target, file a, file b, where to save the table
   local OD; OD="$OUT/bits/outdiff-$(cksum < "$HERE/outdiff.cpp" | cut -d' ' -f1)"   # built once per version of its source
   if [ -x "$OD" ] || $ZIG c++ -O2 -std=c++17 "$HERE/outdiff.cpp" -o "$OD"; then
@@ -113,6 +115,7 @@ run_target() {  # name, zig target, extra flags, yes = build and run with the MP
     measure "$T" "$OUT/bits/$T-old.bin" "$OUT/bits/$T-new.bin" "$OUT/bits/$T-diff.txt"
     [ "$RESULT" = 2 ] || RESULT=1
   fi
+  case "$TEXT" in none|unstable) INCOMPLETE=yes ;; esac
   case "$TEXT" in
     none) echo "$T: read-outs and saved state not compared (these render programs do not write them)" ;;
     unstable) echo "$T: read-outs and saved state not compared (two runs of the old build wrote a different number of lines)" ;;
@@ -153,5 +156,9 @@ elif command -v qemu-aarch64 > /dev/null; then
   run_target arm64 aarch64-linux-musl "" no qemu-aarch64
 else
   echo "arm64: skipped (qemu-aarch64 not installed)"
+fi
+if [ "$RESULT" = 0 ] && [ "$INCOMPLETE" = yes ]; then
+  echo "INCOMPLETE: the audio is identical, but the read-outs and saved state were not compared"
+  RESULT=3
 fi
 exit "$RESULT"
