@@ -1,7 +1,7 @@
 // render.cpp: includes the plugin's source and writes its output for a fixed, seeded run that visits
 // every program, seven block sizes, random parameters, every parameter at once, many settled random
-// settings, short bursts with silence between, and bad input values (NaN, infinities, huge and
-// denormal). Two builds whose output is the same to the bit write byte-identical files, left and right samples in turn. bitcheck.sh builds and compares them.
+// settings, short bursts with silence between, one channel loud and the other quiet, and bad input
+// values (NaN, infinities, huge and denormal). Two builds whose output is the same to the bit write byte-identical files, left and right samples in turn. bitcheck.sh builds and compares them.
 //   render <out.bin>
 // Phase boundaries are printed as byte offsets, so a difference can be traced to its phase.
 // An instrument is played: chords of one to six notes go on and off through every phase, and short notes in the burst phase.
@@ -66,6 +66,7 @@ static FILE* out;
 static FILE* dump;
 static long frames, blocks;
 static bool bad, synth, bursts, inplace = true;
+static int uneven;                                // 1: left loud, right quiet; 2: the other way round
 static long burstBlock;
 static bool skipParam[4096];
 static int noteBase, noteCount;
@@ -163,6 +164,12 @@ static void block(int n)
         L[i] = a;
         R[i] = 0.8f * a + 0.2f * (rf() - 0.5f);
         if (bursts && ((frames + i) / 1323) % 4 != 0) L[i] = R[i] = 0.0f;   // 30 ms of signal, 90 ms of silence
+        if (uneven != 0)                          // loud enough to clip, against a quiet, unrelated tone
+        {
+            const float loud = 2.5f * a, quiet = 0.02f * std::sin(0.113f * (float)(frames + i));
+            L[i] = uneven == 1 ? loud : quiet;
+            R[i] = uneven == 1 ? quiet : loud;
+        }
     }
     if (bad && rnd() % 23 == 0)
     {
@@ -276,6 +283,21 @@ int main(int argc, char** argv)
     }
     if (synth) notes(false);
     bursts = false;
+    // One channel loud enough to clip and the other quiet, then the other way round, with programs
+    // and parameters moving. In the phases above the channels are nearly alike, so a change that lets
+    // one channel's level decide what the other gets (one test on both lanes of a vector) shows here.
+    phase("uneven channels");
+    for (int side = 1; side <= 2; ++side)
+    {
+        uneven = side;
+        for (int b = 0; b < 400; ++b)
+        {
+            if (b % 100 == 0) fx->dispatcher(fx, effSetProgram, 0, (b / 100 + 4 * side) % npr, nullptr, 0.0f);
+            if (b % 2 == 0) { const int j = (int)(rnd() % np); setParam(j, rf()); }
+            block(sizes[rnd() % 7]);
+        }
+    }
+    uneven = 0;
     phase("bad input values");               // with program changes and moving parameters
     bad = true;
     for (int b = 0; b < 3000; ++b)

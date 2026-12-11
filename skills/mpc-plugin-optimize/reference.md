@@ -658,7 +658,8 @@ struct BlockLog                                   // a member of the plugin, so 
   table with linear interpolation took 45 cycles per four-lane vector, and a rational tanh with a
   reciprocal estimate took 34 (device).
 - **Keep an exactly linear region if the curve has one.** If most frames fall where a saturator is a
-  straight line, test once per vector and skip the curve.
+  straight line, test once per vector and skip the curve. The test may choose only the speed, never
+  the result (section 5).
 - **Start an iterative solve from the previous frame's answer.** Audio moves smoothly, so two Newton
   steps usually suffice. Cap the step count so the cost is bounded.
 - **Integer divide is one instruction.** With the SDK's `-mcpu=cortex_a17`, `a / b` on `int` compiled
@@ -669,6 +670,19 @@ struct BlockLog                                   // a member of the plugin, so 
 
 - **Two channels are two lanes.** Treat a stereo frame as one vector everywhere. Running a mono path
   twice is the slowest way to process stereo.
+- **A test shared by both lanes may choose only the speed, never the result.** One branch for the
+  whole vector (is any lane past the clip point, is all of it on the straight part of the curve) is
+  cheap, but each lane must still get exactly what it would get alone. On the slow path, take the
+  clipped value only in the lanes that crossed (`vbslq_f32` with each lane's own compare) and keep
+  every lane's history up to date. Where the fast path is taken it must give the slow path's bits,
+  also while coefficients move. Otherwise one channel's level changes the other's sound. In two
+  plugins this happened: a limiter replaced both lanes with its clipped value when one lane clipped,
+  and a solver's fast path rebuilt its history from the current coefficients where the slow path kept
+  the saved values, so the two parted while a control moved. The "uneven channels" phase of
+  `render.cpp` drives one channel hard while the other stays quiet, so `bitcheck.sh` catches such a
+  leak when a change brings it in. It cannot see one that was there before: to test that, render
+  twice with only one input changed and compare the other output, with any intended linking (a mono
+  switch, a linked compressor) off.
 - **Fill four lanes when the work is there** (two channels times two samples, for example in
   oversampled code). This halves the instructions, though the arithmetic is no faster per lane: a
   four-lane float operation runs as two halves. A two-lane add or multiply can start every cycle, a
@@ -1221,6 +1235,7 @@ micro-benchmark did not cover; and everything about the 64-bit models' hardware.
 - [ ] No `double` or library math calls in the frame loop, checked in the assembly, along with spills,
       stack reloads of member addresses and per-frame float tests.
 - [ ] Stereo processed as one vector.
+- [ ] A test shared by both lanes changes only the speed: each lane's output is what it would be alone.
 - [ ] NEON code has a portable fallback and passes the host simulator test.
 - [ ] Steady-state data touched per block fits in about 24 KB.
 - [ ] No table rebuild or stage start-up inside a single block; optional stages cost nothing when off.

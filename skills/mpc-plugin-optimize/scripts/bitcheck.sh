@@ -5,7 +5,8 @@
 # not, measures how large the difference is. It builds render.cpp around each source as a static
 # arm32 program (the same build as count.sh), runs both under qemu-arm and compares the output files
 # byte for byte. The run visits every program, seven block sizes, random parameters, every parameter
-# at once, settled random settings, short bursts and bad input, and plays notes into an instrument. It
+# at once, settled random settings, short bursts, one channel loud and the other quiet, and bad input,
+# and plays notes into an instrument. It
 # then does the same for arm64 when qemu-aarch64 is installed (BITCHECK_ARM64=0 leaves that out).
 #   old-plugin.cpp   the untouched copy of the source kept in step 1 (its folder holds its headers)
 #   new-plugin.cpp   the changed source
@@ -46,7 +47,7 @@
 # RENDER_OLD and RENDER_NEW; the first three arguments are then not used (give - for each).
 # Needs: zig (or ZIG="python3 -m ziglang"), qemu-arm, cmp. Linux or WSL.
 set -uo pipefail
-[ $# -ge 3 ] || { sed -n '2,47p' "$0"; exit 2; }
+[ $# -ge 3 ] || { sed -n '2,48p' "$0"; exit 2; }
 SDK=$1; OLD=$2; NEW=$3; OUT=${4:-mpc-opt-out}
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/mpclib.sh"
