@@ -3,7 +3,8 @@
 through quickest, gives out the d registers, checks the result, and prints it as a C macro for an
 asm statement. The search is order.cpp, which this builds with zig on first use. Read assembly.md first.
 
-  --seconds N     how long to search (default 60; 0 only prints the model's cycles for the block as written)
+  --seconds N     how long to search (default 60; a block of 1000 instructions may need 200; 0 only prints the
+                  model's cycles for the block as written)
   --registers N   how many d registers the order may use at once (default 31)
   --reload N      load a value from memory again when its next use is more than N lines away, in place
                   of keeping it in a register (default 30; 0 = never)
@@ -42,7 +43,7 @@ CORE, FLOAT, BITS, LOAD, STORE, TOCORE = range(6)
 FLOATS = dict(vadd=5, vsub=5, vmax=5, vmin=5, vcvt=5, vrecpe=5, vrsqrte=5, vcgt=5, vcge=5, vclt=5, vcle=5, vceq=5,
               vacgt=5, vacge=5, vabd=5, vpadd=5, vpmax=5, vpmin=5, vmul=4, vrecps=8, vrsqrts=8,
               vmla=8, vmls=8, vfma=8, vfms=8)
-WHOLE = dict(vadd=4, vsub=4, vmax=4, vmin=4, vcgt=4, vcge=4, vclt=4, vcle=4, vceq=4, vmul=4, vmla=8, vmls=8)   # integer lanes
+WHOLE = dict(vadd=3, vsub=3, vpadd=3, vmax=4, vmin=4, vpmax=4, vpmin=4, vtst=4, vcgt=4, vcge=4, vclt=4, vcle=4, vceq=4, vmul=5, vmla=8, vmls=8)   # integer lanes
 BITOPS = dict(vabs=3, vneg=3, vand=3, vorr=3, veor=3, vbic=3, vorn=3, vmvn=3, vmov=3, vdup=3, vbsl=3, vbit=3, vbif=3, vext=3, vrev64=3,
               vtrn=3, vuzp=3, vzip=3, vswp=3, vshl=3, vshr=3, vsra=4, vsli=3, vsri=3)
 SUMS = ('vmla', 'vmls', 'vfma', 'vfms')
@@ -94,7 +95,7 @@ class Ins:
             if what is None or (what[0] == 'd') != (base[0] == 'v'): self.fail('wrong kind of register')
             if self.lanes: self.fail('whole d registers only')
             self.reads = [('c', m[1])]
-            if base in ('vldr', 'ldr'): self.kind, self.latency, self.load = LOAD, 4, at; self.writes = [what]
+            if base in ('vldr', 'ldr'): self.kind, self.latency, self.load = LOAD, 6 if base == 'vldr' else 4, at; self.writes = [what]
             else: self.kind, self.store = STORE, at; self.reads.append(what)
             return
         o = [self.operand(x) for x in ops]
@@ -283,6 +284,16 @@ def registers(block, ver, order):
     return out, top, moves
 
 
+def held(block, ver):
+    """how many values the block has worked out itself (not loaded) are waiting to be read, at most"""
+    made, last, loaded = {}, {}, set()
+    for t, (i, (r, s, w)) in enumerate(zip(block, ver)):
+        for x in r + s: last[x] = t
+        for x in w:
+            if x[0] == 'd': made.setdefault(x, t); (loaded.add if i.load else loaded.discard)(x)
+    return max(sum(made[x] <= t < last.get(x, t) for x in made if x not in loaded) for t in range(len(block)))
+
+
 def meaning(block, apart, scratch, moved):
     """what the block does, as calculations on the memory and operands it started with"""
     seen = {}
@@ -345,7 +356,11 @@ def main():
     block = reload(written, a.reload, apart, moved) if a.reload > 0 else written
     say('searching for %d seconds' % a.seconds)
     ver, notes, orders = search(block, a.seconds)
-    if not orders: raise Bad('no order fits %d d registers: try a smaller --reload, more --seconds, or a smaller block' % a.registers)
+    if not orders:
+        n = held(block, ver)
+        raise Bad('no order found for %d d registers. As written, the block holds up to %d values it has worked out itself. ' % (a.registers, n) +
+                  ('Try more --seconds; if that does not help, store results sooner and work things out later (assembly.md). --reload only helps with values from memory'
+                   if n >= a.registers else 'Try more --seconds, a smaller --reload, or a smaller block'))
     for order in orders:
         got = registers(block, ver, order)
         if got: break

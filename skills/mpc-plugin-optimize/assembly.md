@@ -5,9 +5,11 @@ most of the time. It belongs to [SKILL.md](SKILL.md), whose loop and rules apply
 means that section of [reference.md](reference.md), and the tags (device), (counted), (inferred) mean
 the same here.
 
-The figures come from three circuit solvers, steps that hold 60 values or more at once against 32 d
-registers. Only the third was timed on a device. Its C++ had already been optimized, and assembly took
-another 18 to 32 % off the whole plugin with every output bit the same (device).
+The figures come from four circuit solvers, steps that hold 60 values or more at once against 32 d
+registers. The last two were timed on a device. The C++ of the first of those ("the timed solver" below)
+had already been optimized, and assembly took another 18 to 32 % off the whole plugin with every output
+bit the same. The other went from a little assembly to most of its work in assembly, for 25 to 37 % less
+with the knobs still and 17 to 19 % with four of them moving (device).
 
 **The first version of that assembly was slower than the C++.** It ran 13 % fewer instructions and took
 11 % more time at one loud setting and 16 % more at another (device). Its instructions stood in the order
@@ -48,7 +50,8 @@ Cycles on an MPC One+ (device). Two lanes in a d register, float unless it says 
 | ... when a `vadd` or a load made it | 8 |
 | `vrecpe`, `vrecps` and `vmul`: a reciprocal | 17 |
 | `vabs`, `vneg`, `vbsl`, `vtrn`, `vand`, `vorr` | 3 |
-| Integer `vmin` | 4 |
+| Integer `vmin`, `vmax`, `vpmin`, `vpmax`, compares | 4 |
+| Integer `vadd`, `vsub`, `vpadd` | 3 |
 | d register to core registers, an address, a load | 10 |
 | Store a d register and load it again | 5 |
 | Store two halves and load them as one d register | 7 |
@@ -85,8 +88,7 @@ one long chain while independent work stands further down.
 
 How many places there are is not settled. In a clean test, two chains of adds still ran side by side when
 they alternated every 12 instructions, and only partly at 16 (device). Real blocks behave as if there
-were fewer: a model with 5 places came within 8 % of the measured time of six blocks, and one with 8 was
-up to 28 % too fast. Use 5 for ordering.
+were about 5, so `order.py` uses 5.
 
 | The same block (device, cycles) | Instructions | Reading order | Searched order |
 |---|---|---|---|
@@ -95,11 +97,11 @@ up to 28 % too fast. Use 5 for ordering.
 
 Changing `vldm` to `vldr` alone took the first block only from 385 to 380.
 
-`order.py <block.txt> -o <header>` does this. The block is a text file with one instruction a line and named
-values in place of register numbers. The script searches for a good order with that model, loads values
-again where that saves a register, gives out the registers, checks that the result still makes the same
-calculations, and writes a C macro. The comment at its top explains the format. Keep the block files and
-the command in the project, since the header is generated from them.
+`order.py <block.txt> -o <header>` does this. The block is a text file with one instruction a line and
+named values in place of register numbers. The script searches for a good order with a small model of the
+processor, loads values again where that saves a register, gives out the registers, checks that the result
+still makes the same calculations, and writes a C macro. The comment at its top explains the format. Keep
+the block files and the command in the project, since the header is generated from them.
 
 ```cpp
 #if defined(__arm__) && !defined(STEP_IN_CPP)   // the compile switch that turns it off
@@ -112,10 +114,28 @@ the command in the project, since the header is generated from them.
 #endif
 ```
 
-- `order.py --seconds 0` prints the model's cycles for a block without changing it. A block may hold
-  several hundred instructions; give a long one two or three minutes.
-- If no order fits the registers, lower `--reload` first.
-- The model is for choosing between orders. The device decides.
+- A block may hold over a thousand instructions. A minute is enough for most: searching one of 480
+  instructions four times as long gained 1 % in the model.
+- **If no order fits the registers, search longer first.** A block of 1098 instructions had no order after
+  a minute and one after 200 seconds. Then look at the number the script prints: how many values the block
+  has worked out itself and still holds, as written. It was 37 there, close enough to 31 registers. At 81
+  no search of 200 seconds fitted, and the block had to change: store each result as soon as it is known,
+  keep a running highest and lowest in place of every value for a test at the end, and work an input out
+  just before it is used. That left 26. Such a change can alter what a way out leaves behind, so prove the
+  block again. `--reload` helps only with values that came from memory.
+- **Never forecast a saving from the model's cycles.** They are for choosing between orders. The model is
+  3 % off on the 17 finished blocks it was fitted to, but 4 to 16 % too fast on orders it has just found
+  itself, since a search also finds the model's mistakes (device). Inside a running plugin three blocks took
+  up to 10 % longer again than alone, and one 24 % in a scenario with many instruction cache misses.
+- **Forecast from the instruction count.** Of 14 well-ordered blocks of 350 instructions or more, 13 took
+  0.62 to 0.78 cycles an instruction (device). One well above that is held up by a chain: give it
+  independent work (next section). One already there has little to gain from its order: two versions of the
+  model that disagreed by up to 22 % on the cycles gave orders that ran within 1 % of each other on six
+  blocks, and within 3 % on a seventh. Remove instructions instead.
+- **Time a block alone** to see what it costs: a loop around the macro, with its pointers on memory filled
+  with 1.0f and `nop` in place of each way out. The time does not depend on the values: a block took 313
+  cycles that way and on its real state (device). On real state, put back the input each time, since a block
+  may write its output over it.
 
 ## Larger blocks with independent work inside
 
@@ -166,10 +186,18 @@ Run `bitcheck.sh` as for any change, then test the assembly by itself:
 - **Cover every way out.** Count how often each block and each of its ways out ran. In the timed solver 480
   cases passed while several ways out had never run; 10,000 random cases found the settings that reach
   them.
+- **Randomize the state, not only the settings.** Between blocks, add random amounts to the values the
+  solver stores, and call each block's driver directly from random states. Both versions must still agree,
+  even in a state no sound brings. In a fourth solver one wrong step count passed 504 renders of ordinary
+  sounds and moving knobs; 65 of 72 renders with a random state caught it.
 - **Plant a mistake in every separately written path.** Turn one sum into a difference in a copy, in each
   block and each way out, and see some case come out different. One planted mistake per plugin is not
   enough here: it only shows that the path it sits in is tested. Give every such build its own `-D` number,
   since zig once took a changed copy of the same size for the earlier one and the mistake was never built.
+- **Explain every mistake that nobody notices.** There are three causes. No test reaches it: add one. The
+  result is never used: remove the instruction. Or the result only chooses between blocks that all give the
+  right answer, so a mistake costs time and no bits: leave it out of the planted ones, and check the choice
+  by counting how often each block runs.
 - **Use more than one kind of sound.** Two routes of the timed solver never ran with the harness's usual
   noise, which is the same in both channels. Count and time with `MPC_OPT_INPUT=stereo` and
   `MPC_OPT_INPUT=music` too.

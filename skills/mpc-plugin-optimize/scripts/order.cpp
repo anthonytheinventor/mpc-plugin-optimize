@@ -5,11 +5,13 @@
 // a time. Prints the orders found, best first, one per line.
 //   order <seed> <seconds> <registers> <places>
 //
-// The model: two instructions enter per cycle, 72 can be under way, one float operation on a d
-// register starts per cycle, two bit operations or loads do, and <places> NEON instructions can wait
-// for what they need before the next one holds up everything behind it. The latencies come from
-// order.py. With 5 places it came within 8 % of six blocks timed on an MPC One+. 5 is the number that
-// fits real blocks, not a measured property of the chip: see assembly.md.
+// The model: two instructions enter per cycle, but a load or a store takes the room of one and a half.
+// 72 can be under way, one float operation on a d register starts per cycle and two bit operations do,
+// and <places> NEON instructions can wait for what they need before the next one holds up everything
+// behind it. Loads and stores run in the order written, 8 loads in 5 cycles or one store a cycle. The
+// latencies come from order.py. The room, the places and the latency of a load are the numbers that fit
+// 17 blocks timed on an MPC One+ (3 % off; with two loads or stores a cycle it was 19 %), not measured
+// properties of the chip: see assembly.md.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -40,9 +42,9 @@ struct Model
 {
     std::vector<float> ready, memory, ring;
     std::vector<int> madeBy;
-    std::vector<unsigned char> floats, bits, memoryUnit;
+    std::vector<unsigned char> floats, bits;
     int used = Top - 1;
-    Model() : ready((size_t)values + 1), memory((size_t)cells + 1), madeBy((size_t)values + 1), floats(Top), bits(Top), memoryUnit(Top) {}
+    Model() : ready((size_t)values + 1), memory((size_t)cells + 1), madeBy((size_t)values + 1), floats(Top), bits(Top) {}
     static int start(std::vector<unsigned char>& unit, float earliest, int cycles, int width)
     {
         int at = (int)std::ceil(earliest - 1e-3f);
@@ -61,12 +63,11 @@ struct Model
     {
         std::fill(floats.begin(), floats.begin() + used + 1, 0);
         std::fill(bits.begin(), bits.begin() + used + 1, 0);
-        std::fill(memoryUnit.begin(), memoryUnit.begin() + used + 1, 0);
         std::fill(ready.begin(), ready.end(), 0.0f);
         std::fill(memory.begin(), memory.end(), 0.0f);
         std::fill(madeBy.begin(), madeBy.end(), 0);
         ring.assign(UnderWay, 0.0f);
-        float waiting[32] = {}, clock = 0.0f, done = 0.0f, mark = 0.0f;
+        float waiting[32] = {}, clock = 0.0f, memoryUnit = 0.0f, done = 0.0f, mark = 0.0f;
         int head = 0;
         for (int t = 0; t < turns; ++t)
         {
@@ -74,7 +75,7 @@ struct Model
             for (int k : order)
             {
                 const Item& i = items[(size_t)k];
-                clock = std::max(clock + 0.5f, ring[(size_t)head]);
+                clock = std::max(clock + (i.kind == Load || i.kind == Store ? 0.75f : 0.5f), ring[(size_t)head]);
                 const bool neon = i.kind == Float || i.kind == Bits || i.kind == ToCore;
                 float* place = std::min_element(waiting, waiting + places);
                 if (neon) clock = std::max(clock, *place);
@@ -88,8 +89,8 @@ struct Model
                     case Float:  at = start(floats, st, 1, 1); break;
                     case Bits:   at = start(bits, st, 1, 2); break;
                     case ToCore: at = start(bits, st, 4, 2); break;
-                    case Load:   at = start(memoryUnit, st, 1, 2); break;
-                    case Store:  at = start(memoryUnit, clock + 1.0f, 1, 2); break;
+                    case Load:   st = std::max(st, memoryUnit); memoryUnit = st + 0.625f; at = (int)std::ceil(st - 1e-3f); break;
+                    case Store:  { const float from = std::max(clock + 1.0f, memoryUnit); memoryUnit = from + 1.0f; at = (int)std::ceil(from - 1e-3f); break; }
                     default:     at = (int)st; break;
                 }
                 float end = (float)(at + i.latency);
