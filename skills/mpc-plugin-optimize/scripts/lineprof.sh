@@ -13,7 +13,7 @@
 # The program is built like count.sh's, with debug information added (drive-g in <out-dir>); the
 # script checks that its code is the same as the counted program's. DRIVE_BIN names a prebuilt
 # program instead, which must carry debug information (-g). MPC_OPT_EVENTS, MPC_OPT_SILENT,
-# MPC_OPT_MARK, MPC_OPT_SKIP and MPC_OPT_BLOCK work as in count.sh.
+# MPC_OPT_INPUT, MPC_OPT_MARK, MPC_OPT_SKIP and MPC_OPT_BLOCK work as in count.sh.
 # It always runs the self-contained program: with the MPC's library in use (see count.sh), its total can
 # differ from count.sh's where the plugin calls math functions.
 # Each call is one more pass under the emulator; <out-dir>/status.txt shows how far it is.

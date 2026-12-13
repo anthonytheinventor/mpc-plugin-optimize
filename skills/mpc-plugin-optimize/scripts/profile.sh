@@ -33,7 +33,7 @@ pick_program "$OUT"
 # What a run depends on, for the stamp that lets profile.sh reuse a count: the settings, the events
 # file, the program that ran, and what it was built from: which source file, the files beside it, the
 # SDK's framework and the compiler ("-" for a prebuilt program). The same lines are in both scripts.
-SETTINGS="$K $BLOCKS|${MPC_OPT_MARK:-} ${MPC_OPT_SKIP:-} ${MPC_OPT_SILENT:-} ${MPC_OPT_FZ:-} ${MPC_OPT_INPLACE:-} ${MPC_OPT_THREADS:-} ${MPC_OPT_BLOCK:-128} $LIBID|$(sha256sum < "${MPC_OPT_EVENTS:-/dev/null}" | cut -c1-16)"
+SETTINGS="$K $BLOCKS|${MPC_OPT_MARK:-} ${MPC_OPT_SKIP:-} ${MPC_OPT_SILENT:-} ${MPC_OPT_INPUT:-} ${MPC_OPT_FZ:-} ${MPC_OPT_INPLACE:-} ${MPC_OPT_THREADS:-} ${MPC_OPT_BLOCK:-128} $LIBID|$(sha256sum < "${MPC_OPT_EVENTS:-/dev/null}" | cut -c1-16)"
 SOURCES=-
 [ -n "${DRIVE_BIN:-}" ] || SOURCES=$({ readlink -f "$SRC"; ${ZIG:-zig} version; cat "$(dirname "$SRC")"/*.[ch]* "$HERE"/*.cpp "$HERE"/*.h "$HERE/mpclib.sh"; find "$SDK/framework" -type f | LC_ALL=C sort | xargs -d '\n' cat; } | sha256sum | cut -c1-16)
 # Reuse the count when the settings match and the program is the one that was counted: the prebuilt

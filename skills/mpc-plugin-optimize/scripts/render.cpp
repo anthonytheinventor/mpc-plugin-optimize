@@ -11,6 +11,7 @@
 // Beside the audio it writes <out.bin>.txt: what the plugin shows and saves at fixed points of the
 // run (every parameter's value, value text and unit, program names, the size and a hash of the saved
 // state). bitcheck.sh compares that file too, so a change to a read-out or to the saved state shows.
+// For a plugin with more than two outputs its last line is a hash of everything the others gave.
 // The harness sets flush-to-zero on arm32, as the 32-bit MPC host does; MPC_OPT_FZ=0 leaves it off.
 // With MPC_OPT_HOLD=<seconds> in the environment the run ends with long held programs (see below).
 // MPC_OPT_HOLD_PROGRAMS=<n,n,...> chooses which programs, and MPC_OPT_HOLD_SET=<name=value,...>
@@ -59,8 +60,10 @@ static float rf() { return (float)(rnd() >> 8) * (1.0f / 16777216.0f); }
 static uint32_t ns = 0x2468aceu;
 static uint32_t nrnd() { ns ^= ns << 13; ns ^= ns >> 17; ns ^= ns << 5; return ns; }
 
-enum { MaxB = 512 };
+enum { MaxB = 512, Ports = 32 };
 static float L[MaxB], R[MaxB], oL[MaxB], oR[MaxB];
+static float moreIn[MaxB], moreOut[Ports][MaxB];  // a side input (silent), and outputs from the third on
+static uint32_t moreHash = 2166136261u;
 static AEffect* fx;
 static FILE* out;
 static FILE* dump;
@@ -156,8 +159,9 @@ static void setParam(int i, float v) { if (!skipParam[i & 4095]) fx->setParamete
 
 static void block(int n)
 {
-    float* in[2] = { L, R };
-    float* o[2] = { inplace ? L : oL, inplace ? R : oR };
+    float* in[Ports] = { L, R };
+    float* o[Ports] = { inplace ? L : oL, inplace ? R : oR };
+    for (int i = 2; i < Ports; ++i) { in[i] = moreIn; o[i] = moreOut[i]; }
     for (int i = 0; i < n; ++i)
     {
         const float a = 0.6f * std::sin(0.031f * (float)(frames + i)) + 0.3f * (rf() - 0.5f);
@@ -193,6 +197,8 @@ static void block(int n)
     static float both[2 * MaxB];                 // left and right in turn, so the file is one stereo stream
     for (int i = 0; i < n; ++i) { both[2 * i] = o[0][i]; both[2 * i + 1] = o[1][i]; }
     fwrite(both, sizeof(float), (size_t)(2 * n), out);
+    for (int c = 2; c < fx->numOutputs; ++c)     // the other outputs are compared by a hash in the text file
+        for (int i = 0; i < n; ++i) { uint32_t u; std::memcpy(&u, &moreOut[c][i], 4); moreHash = (moreHash ^ u) * 16777619u; }
     frames += n;
     ++blocks;
 }
@@ -214,6 +220,7 @@ int main(int argc, char** argv)
     }
 #endif
     fx = VSTPluginMain((audioMasterCallback)hostCb);
+    if (fx->numInputs > Ports || fx->numOutputs > Ports) { std::fprintf(stderr, "more than %d inputs or outputs\n", (int)Ports); return 2; }
     out = fopen(argv[1], "wb");
     if (fx == nullptr || out == nullptr) return 1;
     dump = fopen((std::string(argv[1]) + ".txt").c_str(), "w");
@@ -359,6 +366,7 @@ int main(int argc, char** argv)
         for (int b = 0; b < holdBlocks; ++b) block(128);
     }
     fclose(out);
+    if (dump != nullptr && fx->numOutputs > 2) std::fprintf(dump, "outputs 3 to %d, the whole run: hash %08x\n", fx->numOutputs, moreHash);
     if (dump != nullptr) fclose(dump);
     std::printf("%d parameters (%d left alone), %d programs, %s, %ld frames, %ld bytes\n", fx->numParams, skipped,
                 fx->numPrograms, synth ? "instrument" : "effect", frames, frames * 8);

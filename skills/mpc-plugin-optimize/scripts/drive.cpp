@@ -26,6 +26,11 @@
 // time, the plugin does work on a thread of its own, and that line is its cost. The wall-clock line
 // includes everything on the core; a large gap to the others means the core is shared.
 // MPC_OPT_SILENT=1 feeds silence in place of noise: the idle scenario of an effect.
+// The noise is the same in both channels. MPC_OPT_INPUT=stereo gives each channel its own;
+// MPC_OPT_INPUT=music plays a panned chord, a bass and drums. Use both for a plugin that does more
+// work for some sounds than for others, or other work when its channels differ.
+// MPC_OPT_TOP=<n> prints the n costliest blocks by the thread's CPU time. Numbers that come back in
+// every run are a real cost; ones that change are interruptions.
 // MPC_OPT_BLOCK=32 runs blocks of 32 frames in place of 128 (1 to 512). Work done once per block weighs
 // four times as much there. The 200 warm-up blocks are then a quarter as long, so run more blocks.
 // The harness sets flush-to-zero on arm32, as the 32-bit MPC host does; MPC_OPT_FZ=0 leaves it off.
@@ -54,8 +59,10 @@ extern "C" AEffect* VSTPluginMain(audioMasterCallback);
 #include <time.h>
 #include <vector>
 
+#ifndef MPC_OPT_HOOKS   // (cycles.cpp brings its own)
 extern "C" __attribute__((noinline, used)) void icMark(int b) { asm volatile("" :: "r"(b) : "memory"); }
 extern "C" __attribute__((noinline, used)) void icEnd(int b)  { asm volatile("" :: "r"(b) : "memory"); }
+#endif
 // The same layouts as the VST2 structures, declared here so any VST2 header will do.
 struct HostTime { double samplePos, sampleRate, nanoSeconds, ppqPos, tempo, barStartPos, cycleStart, cycleEnd;
                   int32_t tsNum, tsDen, smpte, smpteRate, toNextClock, flags; };
@@ -131,6 +138,40 @@ static void sendNotes(AEffect* e, bool on, int count, int single)   // single >=
     if (evs.numEvents > 0) e->dispatcher(e, 25 /* effProcessEvents */, 0, 0, &evs, 0.0f);
 }
 
+// A panned chord, a bass, a kick on beats 1 and 3 and a snare on 2 and 4 (120 BPM). The noise already
+// in L makes the snare and the hi-hat.
+static void music(float* L, float* R, int N)
+{
+    static const float hz[6] = { 55.0f, 220.3f, 277.6f, 329.2f, 440.9f, 554.1f };
+    static const float level[6] = { 0.22f, 0.09f, 0.09f, 0.09f, 0.06f, 0.06f }, pan[6] = { 0.5f, 0.2f, 0.8f, 0.35f, 0.7f, 0.5f };
+    static float phase[6], lowL, lowR, snare, kick, kickPhase;
+    static long at;
+    for (int i = 0; i < N; ++i, ++at)
+    {
+        float l = 0.0f, r = 0.0f;
+        for (int v = 0; v < 6; ++v)
+        {
+            phase[v] += hz[v] / 44100.0f;
+            if (phase[v] >= 1.0f) phase[v] -= 1.0f;
+            const float s = (4.0f * phase[v] - 2.0f) * level[v];
+            l += s * (1.0f - pan[v]);
+            r += s * pan[v];
+        }
+        if (at % 44100 == 0) { kick = 0.6f; kickPhase = 0.0f; }
+        if (at % 44100 == 22050) snare = 0.35f;
+        if (at % 5512 == 0 && snare < 0.08f) snare = 0.08f;
+        snare *= 0.9995f;
+        kick *= 0.9998f;
+        kickPhase += (45.0f + 200.0f * kick * kick) / 44100.0f;
+        if (kickPhase >= 1.0f) kickPhase -= 1.0f;
+        const float p = 2.0f * kickPhase - 1.0f, k = kick * -4.0f * p * (1.0f - (p < 0.0f ? -p : p)), n = L[i] * 2.0f * snare;
+        lowL += 0.5f * (l + k + n - lowL);
+        lowR += 0.5f * (r + k + 0.6f * n - lowR);
+        L[i] = 0.8f * lowL;
+        R[i] = 0.8f * lowR;
+    }
+}
+
 static void report(const char* what, std::vector<int64_t>& ns, int Warm, int Blocks, int N)
 {
     std::sort(ns.begin() + Warm, ns.end());
@@ -175,6 +216,10 @@ int main(int argc, char** argv)
     const char* markEnv = getenv("MPC_OPT_MARK");
     const char* silentEnv = getenv("MPC_OPT_SILENT");
     const bool silent = silentEnv != nullptr && silentEnv[0] != '0' && silentEnv[0] != 0;
+    const char* inputEnv = getenv("MPC_OPT_INPUT");
+    const std::string input = inputEnv != nullptr ? inputEnv : "";
+    if (!input.empty() && input != "stereo" && input != "music") { std::fprintf(stderr, "MPC_OPT_INPUT must be stereo or music\n"); return 2; }
+    const char* topEnv = getenv("MPC_OPT_TOP");
     const char* inplaceEnv = getenv("MPC_OPT_INPLACE");
     const bool inplace = inplaceEnv == nullptr || inplaceEnv[0] != '0';
     const bool markAll = markEnv != nullptr && strcmp(markEnv, "all") == 0;
@@ -237,8 +282,13 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "this is an instrument and the events hold no notes: the run measures silence\n");
 
     static float L[MaxN], R[MaxN], oL[MaxN], oR[MaxN];
-    float* in[2] = { L, R };
-    float* out[2] = { inplace ? L : oL, inplace ? R : oR };
+    // a plugin with more inputs (a side input) gets silence there; one with more outputs needs somewhere to write them
+    enum { Ports = 32 };
+    static float moreIn[MaxN], moreOut[Ports][MaxN];
+    if (e->numInputs > Ports || e->numOutputs > Ports) { std::fprintf(stderr, "more than %d inputs or outputs\n", (int)Ports); return 2; }
+    float* in[Ports] = { L, R };
+    float* out[Ports] = { inplace ? L : oL, inplace ? R : oR };
+    for (int i = 2; i < Ports; ++i) { in[i] = moreIn; out[i] = moreOut[i]; }
     std::vector<int64_t> cpu(Blocks), wall(Blocks), proc(Blocks);
     std::vector<int> pk((size_t)std::max(k, 1));
     std::vector<float> pv((size_t)std::max(k, 1));
@@ -253,6 +303,8 @@ int main(int argc, char** argv)
             pv[(size_t)i] = rand_r(&seed) / (float)RAND_MAX;
         }
         for (int i = 0; i < N; ++i) L[i] = R[i] = rand_r(&seed) / (float)RAND_MAX - 0.5f;   // drawn either way
+        if (input == "stereo") for (int i = 0; i < N; ++i) R[i] = rand_r(&seed) / (float)RAND_MAX - 0.5f;
+        if (input == "music") music(L, R, N);
         if (silent) for (int i = 0; i < N; ++i) L[i] = R[i] = 0.0f;
         hostTime.samplePos = (double)b * N;
         hostTime.ppqPos = hostTime.samplePos / 44100.0 * 2.0;
@@ -302,8 +354,22 @@ int main(int argc, char** argv)
             }
     }
     if (applied) fclose(applied);
+    std::string costliest;                        // worked out here, since report() sorts the times
+    if (topEnv != nullptr && atoi(topEnv) > 0)
+    {
+        std::vector<int> order;
+        for (int b = Warm; b < Blocks; ++b) order.push_back(b);
+        std::sort(order.begin(), order.end(), [&](int x, int y) { return cpu[(size_t)x] > cpu[(size_t)y]; });
+        for (int i = 0; i < atoi(topEnv) && i < (int)order.size(); ++i)
+        {
+            char text[64];
+            std::snprintf(text, sizeof text, " %d (%.1f %%)", order[(size_t)i], 100.0 * (double)cpu[(size_t)order[(size_t)i]] / (N * 1e9 / 44100.0));
+            costliest += text;
+        }
+    }
     report("thread CPU time", cpu, Warm, Blocks, N);
     report("process CPU time", proc, Warm, Blocks, N);
     report("wall clock     ", wall, Warm, Blocks, N);
+    if (!costliest.empty()) std::printf("costliest blocks:%s\n", costliest.c_str());
     return 0;
 }

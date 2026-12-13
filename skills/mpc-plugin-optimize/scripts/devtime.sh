@@ -12,7 +12,8 @@
 #   blocks   blocks per run (default 4000, about 12 seconds of audio)
 #   rounds   how many times each build runs (default 3)
 # MPC_OPT_EVENTS names an events file for the scenario; it is copied along. MPC_OPT_SILENT,
-# MPC_OPT_MARK, MPC_OPT_SKIP, MPC_OPT_FZ, MPC_OPT_INPLACE and MPC_OPT_BLOCK are passed on. DEV_DATA
+# MPC_OPT_INPUT, MPC_OPT_MARK, MPC_OPT_SKIP, MPC_OPT_FZ, MPC_OPT_INPLACE and MPC_OPT_BLOCK are passed
+# on. MPC_OPT_TOP=5 also prints the five costliest blocks of every run, by number. DEV_DATA
 # names a folder whose contents are copied beside the programs, for a plugin that loads files from its
 # own folder.
 # The programs go to a new folder under /tmp on the MPC, which is deleted afterwards. Nothing is
@@ -24,7 +25,7 @@
 # Give the same build twice to see the run-to-run spread before trusting a small difference.
 # Needs: ssh and scp, and an MPC with developer mode on. Linux or WSL.
 set -euo pipefail
-[ $# -ge 3 ] || { sed -n '2,25p' "$0"; exit 2; }
+[ $# -ge 3 ] || { sed -n '2,26p' "$0"; exit 2; }
 IP=$1; OLD=$2; NEW=$3; K=${4:-0}; BLOCKS=${5:-4000}; ROUNDS=${6:-3}
 OUT=${OUT:-mpc-opt-out}
 MASK=${DEV_CPUMASK:-4}
@@ -55,7 +56,7 @@ if [ -n "${MPC_OPT_EVENTS:-}" ]; then
   copy "$MPC_OPT_EVENTS" "root@$IP:$D/events.txt"
   ENVS="MPC_OPT_EVENTS=$D/events.txt"
 fi
-for V in MPC_OPT_SILENT MPC_OPT_MARK MPC_OPT_SKIP MPC_OPT_FZ MPC_OPT_INPLACE MPC_OPT_BLOCK; do
+for V in MPC_OPT_SILENT MPC_OPT_INPUT MPC_OPT_TOP MPC_OPT_MARK MPC_OPT_SKIP MPC_OPT_FZ MPC_OPT_INPLACE MPC_OPT_BLOCK; do
   [ -z "${!V:-}" ] || ENVS="$ENVS $V='${!V}'"
 done
 if [ -n "${DEV_DATA:-}" ]; then
@@ -70,10 +71,12 @@ done
 CMD="true"
 for R in $(seq 1 "$ROUNDS"); do
   for B in old new; do
-    CMD="$CMD; echo \"round $R $B \$(cd '$D/$B' && env $ENVS taskset $MASK ./run-me $K $BLOCKS 2>err.txt | grep '$LINE CPU' || { echo 'FAILED:'; tail -n 2 err.txt; })\""
+    CMD="$CMD; echo \"round $R $B \$(cd '$D/$B' && env $ENVS taskset $MASK ./run-me $K $BLOCKS 2>err.txt | grep '$LINE CPU\|^costliest' || { echo 'FAILED:'; tail -n 2 err.txt; })\""
   done
 done
 ssh "${OPTS[@]}" "root@$IP" "$CMD" | tee "$OUT/devtime.txt"
+# an events line or a skipped name that the plugin does not know means another scenario was timed
+ssh "${OPTS[@]}" "root@$IP" "grep -h 'no such parameter' '$D/new/err.txt'" || true
 # Every round must have given one time for each build: a mean over some of them, or over one round
 # twice, proves nothing.
 awk -v want="$ROUNDS" '

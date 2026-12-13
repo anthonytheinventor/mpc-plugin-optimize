@@ -127,14 +127,15 @@ for C in "${OBJDUMP:-}" llvm-objdump arm-linux-gnueabihf-objdump; do
   [ -n "$C" ] && have "$C" || continue
   OBJ=$C; break
 done
-if [ -n "$OBJ" ]; then ok "$OBJ (lineprof.sh)"
-else less "llvm-objdump or arm-linux-gnueabihf-objdump: without it lineprof.sh leaves out the instruction mix" "$(pkg binutils-arm-linux-gnueabihf)"; fi
+if [ -n "$OBJ" ]; then ok "$OBJ (lineprof.sh, cycles.sh)"
+else less "llvm-objdump or arm-linux-gnueabihf-objdump: without it lineprof.sh leaves out the instruction mix and cycles.sh the listing" "$(pkg binutils-arm-linux-gnueabihf)"; fi
 if have qemu-aarch64; then ok "qemu-aarch64 (bitcheck.sh)"
 else less "qemu-aarch64: without it bitcheck.sh proves the 32-bit build only" "$(pkg qemu-user)"; fi
 if have mawk; then ok "mawk"; else less "mawk: without it profiles take several times longer" "$(pkg mawk)"; fi
+if have python3; then ok "python3 (order.py)"; else less "python3: without it order.py cannot order an assembly block" "$(pkg python3)"; fi
 if have curl; then ok "curl (openmpc-bench.sh)"
 else less "curl: without it openmpc-bench.sh cannot fetch the Open MPC bench" "$(pkg curl)"; fi
-if have ssh && have scp; then ok "ssh, scp (devtime.sh, openmpc-bench.sh)"
+if have ssh && have scp; then ok "ssh, scp (devtime.sh, cycles.sh, openmpc-bench.sh)"
 else less "ssh and scp: without them nothing can be timed on an MPC, and every result is a count" "$(pkg openssh-client openssh)"; fi
 
 LIB=; LIBERR=$(find_lib) || true; [ -n "$LIBERR" ] || find_lib

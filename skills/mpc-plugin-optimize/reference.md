@@ -109,7 +109,7 @@ a new independent operation can start. One percent of a block is about 365 cycle
 |---|---|---|---|
 | NEON float multiply, two or four lanes | 4 | 1 (two lanes), 2 (four) | 5 |
 | NEON float add, two or four lanes | 5 | 1 (two lanes), 2 (four) | 5 |
-| NEON `vmla.f32` or `vfma.f32`, four lanes | 4 via the accumulator, 8 via the multiplicand | 2 | 5 |
+| NEON `vmla.f32` or `vfma.f32`, four lanes | 4 from a sum another one made, otherwise 8 | 2 | 5 |
 | NEON `vmin` or `vmax`, four lanes | 5 | 2 | 3 |
 | Scalar float multiply | 6 (5 with FZ set) | | 5, 11 |
 | Scalar float add | 5 | | 5 |
@@ -163,6 +163,13 @@ at most 50 % (documented, bench source; section 14). Several instances multiply 
     and a cache for one-pole filter coefficients that saved their divides made it 7 % slower at 8
     voices and changed it by about 1 % at 1 and 32 (device, three alternating rounds each). Time such
     a change before keeping it.
+  - Counts can point the wrong way. A step written in assembly ran 13 % fewer instructions than the
+    C++ and took 11 to 16 % more time, because each instruction stood right behind the one whose
+    result it needed (device). The same step with its instructions reordered was faster than the C++.
+- **When the count falls and the time does not, read the processor's counters.** `cycles.sh` gives
+  instructions per cycle, mispredicted branches, cache misses and the share of cycles of each function
+  and each instruction. Few instructions per cycle with few mispredicts and misses means results are
+  being waited for: shorten the chain of dependent operations, or put independent work beside it.
 - **The device has the last word, so time is the score.** A change is a win when it lowers the time
   on the hardware; a lower count alone is a lead to follow up. Time candidates alternating A, B, A, B.
   Results drift by about half a percentage point between sessions (device), so two builds timed an
@@ -170,6 +177,12 @@ at most 50 % (documented, bench source; section 14). Several instances multiply 
 - **Watch the worst block, not only the average.** A feature that costs 3 % on average still causes a
   dropout if one block in a thousand costs 40 %. Script the events that cost extra (a knob sweep, a mode
   switch, several controls at once) and look at the heaviest blocks.
+- **Use more than one kind of sound.** Code that adapts to its input (a solver that takes smaller steps
+  when the signal is loud, a path for channels that differ) may never run some of its routes on the
+  harness's usual noise, which is the same in both channels. In one plugin two routes never ran with it,
+  and music spent 42 to 97 % of its samples in the cheapest step where noise spent 1 to 22 % (counted).
+  `MPC_OPT_INPUT=stereo` puts separate noise in each channel, and `MPC_OPT_INPUT=music` plays a panned
+  chord, bass and drums.
 - **Test control moves at the smallest block size.** Bugs in control handling hide at 128 frames and
   appear at 32.
 - **Desktop timings are a first estimate.** The SDK's host simulator times the desktop build; the
@@ -221,6 +234,11 @@ wrong mode without any other sign.
 // time, the plugin does work on a thread of its own, and that line is its cost. The wall-clock line
 // includes everything on the core; a large gap to the others means the core is shared.
 // MPC_OPT_SILENT=1 feeds silence in place of noise: the idle scenario of an effect.
+// The noise is the same in both channels. MPC_OPT_INPUT=stereo gives each channel its own;
+// MPC_OPT_INPUT=music plays a panned chord, a bass and drums. Use both for a plugin that does more
+// work for some sounds than for others, or other work when its channels differ.
+// MPC_OPT_TOP=<n> prints the n costliest blocks by the thread's CPU time. Numbers that come back in
+// every run are a real cost; ones that change are interruptions.
 // MPC_OPT_BLOCK=32 runs blocks of 32 frames in place of 128 (1 to 512). Work done once per block weighs
 // four times as much there. The 200 warm-up blocks are then a quarter as long, so run more blocks.
 // The harness sets flush-to-zero on arm32, as the 32-bit MPC host does; MPC_OPT_FZ=0 leaves it off.
@@ -249,8 +267,10 @@ extern "C" AEffect* VSTPluginMain(audioMasterCallback);
 #include <time.h>
 #include <vector>
 
+#ifndef MPC_OPT_HOOKS   // (cycles.cpp brings its own)
 extern "C" __attribute__((noinline, used)) void icMark(int b) { asm volatile("" :: "r"(b) : "memory"); }
 extern "C" __attribute__((noinline, used)) void icEnd(int b)  { asm volatile("" :: "r"(b) : "memory"); }
+#endif
 // The same layouts as the VST2 structures, declared here so any VST2 header will do.
 struct HostTime { double samplePos, sampleRate, nanoSeconds, ppqPos, tempo, barStartPos, cycleStart, cycleEnd;
                   int32_t tsNum, tsDen, smpte, smpteRate, toNextClock, flags; };
@@ -326,6 +346,40 @@ static void sendNotes(AEffect* e, bool on, int count, int single)   // single >=
     if (evs.numEvents > 0) e->dispatcher(e, 25 /* effProcessEvents */, 0, 0, &evs, 0.0f);
 }
 
+// A panned chord, a bass, a kick on beats 1 and 3 and a snare on 2 and 4 (120 BPM). The noise already
+// in L makes the snare and the hi-hat.
+static void music(float* L, float* R, int N)
+{
+    static const float hz[6] = { 55.0f, 220.3f, 277.6f, 329.2f, 440.9f, 554.1f };
+    static const float level[6] = { 0.22f, 0.09f, 0.09f, 0.09f, 0.06f, 0.06f }, pan[6] = { 0.5f, 0.2f, 0.8f, 0.35f, 0.7f, 0.5f };
+    static float phase[6], lowL, lowR, snare, kick, kickPhase;
+    static long at;
+    for (int i = 0; i < N; ++i, ++at)
+    {
+        float l = 0.0f, r = 0.0f;
+        for (int v = 0; v < 6; ++v)
+        {
+            phase[v] += hz[v] / 44100.0f;
+            if (phase[v] >= 1.0f) phase[v] -= 1.0f;
+            const float s = (4.0f * phase[v] - 2.0f) * level[v];
+            l += s * (1.0f - pan[v]);
+            r += s * pan[v];
+        }
+        if (at % 44100 == 0) { kick = 0.6f; kickPhase = 0.0f; }
+        if (at % 44100 == 22050) snare = 0.35f;
+        if (at % 5512 == 0 && snare < 0.08f) snare = 0.08f;
+        snare *= 0.9995f;
+        kick *= 0.9998f;
+        kickPhase += (45.0f + 200.0f * kick * kick) / 44100.0f;
+        if (kickPhase >= 1.0f) kickPhase -= 1.0f;
+        const float p = 2.0f * kickPhase - 1.0f, k = kick * -4.0f * p * (1.0f - (p < 0.0f ? -p : p)), n = L[i] * 2.0f * snare;
+        lowL += 0.5f * (l + k + n - lowL);
+        lowR += 0.5f * (r + k + 0.6f * n - lowR);
+        L[i] = 0.8f * lowL;
+        R[i] = 0.8f * lowR;
+    }
+}
+
 static void report(const char* what, std::vector<int64_t>& ns, int Warm, int Blocks, int N)
 {
     std::sort(ns.begin() + Warm, ns.end());
@@ -370,6 +424,10 @@ int main(int argc, char** argv)
     const char* markEnv = getenv("MPC_OPT_MARK");
     const char* silentEnv = getenv("MPC_OPT_SILENT");
     const bool silent = silentEnv != nullptr && silentEnv[0] != '0' && silentEnv[0] != 0;
+    const char* inputEnv = getenv("MPC_OPT_INPUT");
+    const std::string input = inputEnv != nullptr ? inputEnv : "";
+    if (!input.empty() && input != "stereo" && input != "music") { std::fprintf(stderr, "MPC_OPT_INPUT must be stereo or music\n"); return 2; }
+    const char* topEnv = getenv("MPC_OPT_TOP");
     const char* inplaceEnv = getenv("MPC_OPT_INPLACE");
     const bool inplace = inplaceEnv == nullptr || inplaceEnv[0] != '0';
     const bool markAll = markEnv != nullptr && strcmp(markEnv, "all") == 0;
@@ -432,8 +490,13 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "this is an instrument and the events hold no notes: the run measures silence\n");
 
     static float L[MaxN], R[MaxN], oL[MaxN], oR[MaxN];
-    float* in[2] = { L, R };
-    float* out[2] = { inplace ? L : oL, inplace ? R : oR };
+    // a plugin with more inputs (a side input) gets silence there; one with more outputs needs somewhere to write them
+    enum { Ports = 32 };
+    static float moreIn[MaxN], moreOut[Ports][MaxN];
+    if (e->numInputs > Ports || e->numOutputs > Ports) { std::fprintf(stderr, "more than %d inputs or outputs\n", (int)Ports); return 2; }
+    float* in[Ports] = { L, R };
+    float* out[Ports] = { inplace ? L : oL, inplace ? R : oR };
+    for (int i = 2; i < Ports; ++i) { in[i] = moreIn; out[i] = moreOut[i]; }
     std::vector<int64_t> cpu(Blocks), wall(Blocks), proc(Blocks);
     std::vector<int> pk((size_t)std::max(k, 1));
     std::vector<float> pv((size_t)std::max(k, 1));
@@ -448,6 +511,8 @@ int main(int argc, char** argv)
             pv[(size_t)i] = rand_r(&seed) / (float)RAND_MAX;
         }
         for (int i = 0; i < N; ++i) L[i] = R[i] = rand_r(&seed) / (float)RAND_MAX - 0.5f;   // drawn either way
+        if (input == "stereo") for (int i = 0; i < N; ++i) R[i] = rand_r(&seed) / (float)RAND_MAX - 0.5f;
+        if (input == "music") music(L, R, N);
         if (silent) for (int i = 0; i < N; ++i) L[i] = R[i] = 0.0f;
         hostTime.samplePos = (double)b * N;
         hostTime.ppqPos = hostTime.samplePos / 44100.0 * 2.0;
@@ -497,9 +562,23 @@ int main(int argc, char** argv)
             }
     }
     if (applied) fclose(applied);
+    std::string costliest;                        // worked out here, since report() sorts the times
+    if (topEnv != nullptr && atoi(topEnv) > 0)
+    {
+        std::vector<int> order;
+        for (int b = Warm; b < Blocks; ++b) order.push_back(b);
+        std::sort(order.begin(), order.end(), [&](int x, int y) { return cpu[(size_t)x] > cpu[(size_t)y]; });
+        for (int i = 0; i < atoi(topEnv) && i < (int)order.size(); ++i)
+        {
+            char text[64];
+            std::snprintf(text, sizeof text, " %d (%.1f %%)", order[(size_t)i], 100.0 * (double)cpu[(size_t)order[(size_t)i]] / (N * 1e9 / 44100.0));
+            costliest += text;
+        }
+    }
     report("thread CPU time", cpu, Warm, Blocks, N);
     report("process CPU time", proc, Warm, Blocks, N);
     report("wall clock     ", wall, Warm, Blocks, N);
+    if (!costliest.empty()) std::printf("costliest blocks:%s\n", costliest.c_str());
     return 0;
 }
 ```
@@ -570,7 +649,8 @@ struct BlockLog                                   // a member of the plugin, so 
   small sections. If you can, record the core frequency from a non-audio thread
   (`/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq`).
 - The MPC's own CPU meter is a coarse cross-check. Reading the ARM cycle counter (`PMCCNTR`) from user
-  space raised an illegal-instruction signal; the virtual timer count (`CNTVCT`) was readable, and its
+  space raised an illegal-instruction signal, though a root process can have the kernel read it through
+  `perf_event_open`, as `cycles.sh` does; the virtual timer count (`CNTVCT`) was readable, and its
   frequency register (`CNTFRQ`) held no usable value (device).
 
 ## 3. Float hygiene
@@ -686,7 +766,8 @@ struct BlockLog                                   // a member of the plugin, so 
 - **Fill four lanes when the work is there** (two channels times two samples, for example in
   oversampled code). This halves the instructions, though the arithmetic is no faster per lane: a
   four-lane float operation runs as two halves. A two-lane add or multiply can start every cycle, a
-  four-lane one every 2 cycles; either way a NEON multiply takes 4 cycles and an add 5, against 6 and 5
+  four-lane one every 2 cycles, and both halves wait for whichever input comes last, so do not pair
+  values that have nothing to do with each other; either way a NEON multiply takes 4 cycles and an add 5, against 6 and 5
   for scalar code with flush-to-zero off, or 5 and 5 with it on (device, section 11). Do not add shuffles just to reach four lanes.
 - **There are no gathers.** A table read per lane is a scalar load per lane. Vectorize the index math
   and the interpolation around the reads.
@@ -704,8 +785,10 @@ struct BlockLog                                   // a member of the plugin, so 
   `a * b + c`, and also `vaddq_f32(vmulq_f32(a, b), c)`, compiled to one non-fused `vmla.f32`; `vfmaq_f32`
   compiled to one `vfma.f32` (compiled). With `-ffp-contract=fast` or `-ffast-math`, both of the first
   two compiled to the fused `vfma.f32`, even with the multiply and the add in separate statements
-  (compiled): adding either flag changes the output bits of existing NEON code. `vmla.f32` and `vfma.f32` run at the same speed: 4 cycles through the
-  accumulator, 8 through the multiplicand, one four-lane op every 2 cycles (device). A separate `vmul`
+  (compiled): adding either flag changes the output bits of existing NEON code. `vmla.f32` and `vfma.f32` run at the same speed, one
+  four-lane op every 2 cycles: the result is ready 8 cycles after a factor, and 4 after the running sum.
+  The 4 holds only when another multiply-add made that sum. From a `vmul` it is 5, and from an add or a
+  load 8 (device). A separate `vmul`
   and `vadd` took 5 and 9 cycles and half the throughput (device). Write `vfmaq_f32` only for its
   rounding.
 - **Clang does fuse scalar expressions.** A scalar `a * b + c` in one expression compiled to the fused
@@ -923,38 +1006,11 @@ are documented or inferred, and the costs in section 1 apply per voice.
 
 A step that solves a circuit, a large filter or a feedback network can hold 60 values or more at once,
 against 32 d registers (16 q). The compiler then spends its instructions moving values in and out of
-memory. Writing that one step in assembly, with the registers chosen by hand, can halve it.
-
-- **Spot it.** Sort the hot step's instructions into arithmetic and the rest (loads, stores, moves,
-  address math). In one plugin's two solvers a step was about 480 instructions, perhaps half of them
-  arithmetic, and about 1770, of which 620 were arithmetic (counted).
-- **Try C++ first.** Put two like calculations in one four-lane vector, keep the state in a ring
-  instead of shifting it along, hold coefficients in the order the step uses them, and copy what the
-  step needs into locals. The first solver fell from 480 to 350 instructions a step that way. The same
-  step in assembly took 216, and the mode went from 1824 to about 1270 per frame (counted). The second,
-  restructured and in assembly together, fell from 7608 to 2571 (counted).
-- **Expect less in time than in counts.** Much of what goes is loads, which the processor can run beside
-  arithmetic (section 2). No such step has been timed on a device yet: time yours before you promise
-  a figure.
-- **Write one step, for arm32 only.** Put it in a header as inline assembly behind `#if defined(__arm__)`,
-  and keep the C++ for the 64-bit models, for the desktop, and as the version to check against. Add a
-  compile switch that turns the assembly off.
-- **Lay out the coefficients in order of use** and load them in runs with `vldm` through one moving
-  pointer. Guard every offset the assembly relies on with `static_assert(offsetof(...))`.
-- **Keep the bits.** Use the instruction the compiler used for each operation: `vmla.f32` rounds twice,
-  `vfma.f32` once (section 5). Name every register written in the clobber list, with `"cc"` and
-  `"memory"`.
-- **Count the rare branches before you leave them in C++.** In one solver a case that looked rare ran often
-  at the start of a loud sound, and going back to C++ for it brought the worst block to 81 %
-  of a core; in assembly too, the block took 44 % (counted).
-- **Prove it on arm32.** Build once with the assembly and once with the switch off, render many settings
-  with both under the emulator, and compare every byte. Count that each path was reached. Change one
-  instruction on purpose and see the check fail.
-- **For a long step, write a generator.** Sources with named registers and a small register allocator
-  that writes the header beat allocating 300 instructions by hand, and make the next change possible.
-  Keep the generator in the project.
-- **The price is upkeep.** Every later change to that arithmetic has to be made twice. Say so in the
-  code, and freeze the algorithm first.
+memory, and the processor spends its time waiting for one long chain of results. Rearranging the C++
+helps first. After that, writing the one step in assembly took 18 to 32 % off a whole plugin with the
+same bits, but only once its instructions had been put in order by a search: in the order a person reads
+them, the same assembly ran slower than the C++ (device). [assembly.md](assembly.md) says when it is
+worth it, what each instruction costs, how to order them, and how to prove the result.
 
 ## 11. Denormals and the FPU mode
 
@@ -1173,7 +1229,10 @@ thread of its own adds to the gap, since pinning the harness puts that thread on
 effect plugin read 7.9 % at the 99th percentile by the thread clock and 19 % by the wall clock in
 steady state (device). So judge a change by the thread CPU time, pin to one core so the comparison is
 like for like, and treat a large gap between the thread and wall-clock lines as a sign that the core is shared. The
-worst block still varies from run to run, so compare several runs. About that kind of test:
+worst block still varies from run to run, so compare several runs. `MPC_OPT_TOP=5` prints the numbers of the
+costliest blocks: the same numbers in every run are a real cost, and numbers that change are
+interruptions. A change can lower the mean and the 99th percentile and still raise the worst block
+(device), so read all three. About that kind of test:
 
 - **Switching cost dominates.** Every mode switch flips many times a second, and each flip lands on the
   previous one's crossfade. A feature that is cheap when left alone can fail on what it costs to turn on.
@@ -1247,5 +1306,6 @@ micro-benchmark did not cover; and everything about the 64-bit models' hardware.
 - [ ] FPU mode set or confirmed, so scalar and vector paths flush alike.
 - [ ] Reported latency constant for the life of the instance.
 - [ ] Instruments: worst block checked with every voice sounding.
+- [ ] Code that adapts to its input counted with separate noise in each channel and with music too.
 - [ ] Worst block checked during knob sweeps and mode switches, at 32-frame and 128-frame blocks.
 - [ ] Timed on the device, A and B alternating.

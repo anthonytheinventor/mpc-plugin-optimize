@@ -188,7 +188,8 @@ call every result a count, not a speedup.
      plugin; they must still pass.
    - The script also compares what the plugin shows and saves: every parameter's value text and
      unit, the program names, and the saved state, at fixed points of the run and after a state is
-     loaded back, and the sound that follows a loaded state. Those must be IDENTICAL too, unless the change was meant to alter a read-out.
+     loaded back, the outputs past the second for a plugin that has them, and the sound that follows
+     a loaded state. Those must be IDENTICAL too, unless the change was meant to alter a read-out.
    - IDENTICAL is as fine as the samples the plugin hands the host. An engine that computes in
      16-bit integers gives float samples in whole steps of 1/32768, so the proof has 16-bit
      precision there, and a difference shows in whole steps (about -90 dB each). Check the engine's
@@ -259,6 +260,8 @@ call every result a count, not a speedup.
    pattern you meant to remove, and check that no other hot function grew (inlining can change,
    section 10). Revert a change that does not lower the count for its scenario, unless it is the
    kind counts cannot see (a divide removed, a dependent chain split).
+   For code that adapts to its input, count with `MPC_OPT_INPUT=stereo` and `MPC_OPT_INPUT=music` too:
+   the usual noise is the same in both channels and may never reach some routes (section 2).
 8. **Time it on the device** when one is available: the old and new builds of the scenario the
    change was meant for, alternating, three runs each (step 9). Do this for each kept change, or for
    a batch of two or three small ones; a long list timed only at the end cannot be untangled.
@@ -267,7 +270,8 @@ call every result a count, not a speedup.
      for a dropout. The worst block varies most from run to run, so believe a difference there only
      when the ranges do not overlap. If another figure got clearly worse, tell the owner.
    - A change that lowers the count but not the time is not a win: keep it only if the code is no
-     harder to read and nothing else got slower, and report it as "no measured gain".
+     harder to read and nothing else got slower, and report it as "no measured gain". To see why,
+     run `cycles.sh`: it shows where the processor waits, which no count can.
    - Revert anything that is slower, and note in the log that it was tried.
    - A change that adds or enlarges a lookup table, or spreads state over more memory, needs a
      second test. `drive` runs blocks back to back, so the table stays in the cache and the change
@@ -313,9 +317,11 @@ goes to the owner with an estimate before any code is written.
   and the profile run becomes a step of every release, so the owner decides.
 - **Assembly for one hot step (arm32).** Consider it when one step of the loop holds far more values
   than the 32 d registers, and most of its instructions are loads, stores and address math. It keeps
-  the bits. In one plugin it took a step from about 350 instructions to 216 after C++ had run out of
-  ideas (counted). The price is arithmetic that lives in two places. Section 10, "When the compiler
-  runs out of registers", says how to spot the case, what to try first, and how to prove the result.
+  the bits, and it took 18 to 32 % off one whole plugin after C++ had run out of ideas (device). The
+  order of the instructions decides the result: the first version ran fewer instructions than the C++
+  and was slower. Read [assembly.md](assembly.md) before you propose it. It says how to spot the case,
+  what to try first, how to order the instructions with `order.py`, and how to prove the result. The
+  price is arithmetic that lives in two places.
 - **A different structure.** Size each idea from the profile first: it saves at most the share of
   the block that the moved or skipped work takes now. Compute slow-moving values (a filter design,
   a shape, an envelope target) at a lower rate and interpolate between them. Move work that may
@@ -365,8 +371,10 @@ loop never ends.
 | `coverage.sh [out ...]` | Joins the profiles and the scan in the folders named into `coverage.md` in the first: one row per function that executed, with an empty Verdict to fill in (step 3). With several scenarios, the two count columns hold the largest value over them; the per-scenario figures are in each folder's profile. |
 | `bitcheck.sh <sdk> <old.cpp> <new.cpp> [out]` | Step 6. Builds `render.cpp` around the old and the new source for arm32 (and arm64 when `qemu-aarch64` is installed), runs both under the emulator and compares the output byte for byte: every program, seven block sizes, random parameters, every parameter at once, many settled random settings, short bursts with silence between, and NaN, infinity, huge and denormal input. Saves the tables as `bits/arm32-diff.txt`. Exit code 0 for identical, 1 for a difference, 2 when it could not run or the old build does not repeat, 3 when the audio is identical but the read-outs and saved state were not compared (INCOMPLETE: not a pass). `outdiff.cpp` measures the tables. |
 | `render.cpp` | The fixed, seeded run behind `bitcheck.sh`, with one phase where one channel is driven hard and the other stays quiet. It plays chords into an instrument through every phase and short notes in the burst phase, leaves momentary parameters and those named in `MPC_OPT_SKIP` alone, sets flush-to-zero as `drive.cpp` does, and writes the plugin's read-outs and saved state to a text file beside the audio. |
-| `drive.cpp` | The harness behind the counting scripts: includes the plugin's source and drives it like a host, answering the host's time request (120 BPM, playing). An events file acts at given blocks (block 0 sets the starting state): `<block> <parameter index or name> <value 0..1>`, `<block> program <n>`, and for instruments `<block> note <pitch>`, `off <pitch>`, `chord <count>`, `chordoff <count>` and `restrike <period>` (the last chord off and on again every so many blocks). That is how to hold a mode on, place a mode switch, or keep voices sounding. `drive list` prints the parameters and marks momentary ones; the random sweep leaves those out, and any named in `MPC_OPT_SKIP`. `MPC_OPT_MARK=all` counts and times parameter writes and events with the process call, as the Open MPC bench does. On a device it is a timing bench: `taskset 4 ./drive 0` for steady state, `taskset 4 ./drive 4` for four random parameters per block. It prints the thread's own CPU time, which leaves out other threads on the core, the CPU time of the whole process, which adds the plugin's other threads, and the wall-clock time (section 14). On arm32 it sets flush-to-zero before calling the plugin, as the 32-bit MPC host does (section 11; `MPC_OPT_FZ=0` leaves it off), and it hands the plugin the same buffers for input and output, as that host does (`MPC_OPT_INPLACE=0` for separate ones). |
+| `drive.cpp` | The harness behind the counting scripts: includes the plugin's source and drives it like a host, answering the host's time request (120 BPM, playing). An events file acts at given blocks (block 0 sets the starting state): `<block> <parameter index or name> <value 0..1>`, `<block> program <n>`, and for instruments `<block> note <pitch>`, `off <pitch>`, `chord <count>`, `chordoff <count>` and `restrike <period>` (the last chord off and on again every so many blocks). That is how to hold a mode on, place a mode switch, or keep voices sounding. `drive list` prints the parameters and marks momentary ones; the random sweep leaves those out, and any named in `MPC_OPT_SKIP`. `MPC_OPT_MARK=all` counts and times parameter writes and events with the process call, as the Open MPC bench does. On a device it is a timing bench: `taskset 4 ./drive 0` for steady state, `taskset 4 ./drive 4` for four random parameters per block. It prints the thread's own CPU time, which leaves out other threads on the core, the CPU time of the whole process, which adds the plugin's other threads, and the wall-clock time (section 14). On arm32 it sets flush-to-zero before calling the plugin, as the 32-bit MPC host does (section 11; `MPC_OPT_FZ=0` leaves it off), and it hands the plugin the same buffers for input and output, as that host does (`MPC_OPT_INPLACE=0` for separate ones). `MPC_OPT_INPUT=stereo` or `music` changes the sound an effect is given, and `MPC_OPT_TOP=<n>` prints the numbers of the costliest blocks. |
 | `devtime.sh <mpc-ip> <old drive> <new drive> [k] [blocks] [rounds]` | Step 9. |
+| `cycles.sh <mpc-ip> <drive-mpc> [k] [blocks]` | Where the time goes on the MPC, in cycles: instructions per cycle, mispredicted branches and cache misses, then the functions and the stretches of code with the most cycles, and `cycles.lst` with each instruction's share. Use it when a lower count did not lower the time, or when the counts show no more waste. It runs from a new folder under `/tmp` that it deletes, so step 9's rule on agreement applies. `cycles.cpp` is its program. |
+| `order.py <block.txt> [-o header]` | Puts the instructions of an assembly block in a faster order for this processor, gives out the registers, checks that the calculations are unchanged and writes a C macro (`assembly.md`). Needs `python3`. `order.cpp` is its search. |
 | `tbcount.cpp` | The fast counter behind `count.sh`, `profile.sh` and `lineprof.sh`: the emulator runs whole translated blocks of code, and this program works out the instructions from the listing of each, for ARM and Thumb code. The scripts build it once. `MPC_OPT_SLOW=1` uses the older method of one log line per instruction: the same counts, several times slower. |
 | `mpclib.sh` | The two ways of building the harness, shared by the scripts. Not run by itself. |
 | `vst2_min.h` | The few VST2 declarations the harness needs when the plugin has no VST2 header to give it (`ports.md`). |

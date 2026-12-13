@@ -95,9 +95,9 @@ run_target() {  # name, zig target, extra flags, yes = build and run with the MP
       if [ "$TEXT" = yes ] && ! cmp -s "$OUT/bits/$T-old.bin.txt" "$OUT/bits/$T-old2.bin.txt"; then
         if [ "$(wc -l < "$OUT/bits/$T-old.bin.txt")" = "$(wc -l < "$OUT/bits/$T-old2.bin.txt")" ]; then
           # one line per kind that differs anywhere: "P <index>" a parameter, "S" the saved state,
-          # "H" the program names
+          # "H" the program names, "O" the outputs past the second
           awk 'NR == FNR { a[FNR] = $0; next }
-               a[FNR] != $0 { k = $1 ~ /^[0-9]+$/ ? "P " $1 : ($2 == "state:" ? "S" : "H"); if (!(k in s)) { s[k] = 1; print k } }' \
+               a[FNR] != $0 { k = $1 ~ /^[0-9]+$/ ? "P " $1 : ($2 == "state:" ? "S" : $1 == "outputs" ? "O" : "H"); if (!(k in s)) { s[k] = 1; print k } }' \
             "$OUT/bits/$T-old.bin.txt" "$OUT/bits/$T-old2.bin.txt" > "$OUT/bits/$T-unstable.txt"
         else
           TEXT=unstable
@@ -121,13 +121,14 @@ run_target() {  # name, zig target, extra flags, yes = build and run with the MP
     none) echo "$T: read-outs and saved state not compared (these render programs do not write them)" ;;
     unstable) echo "$T: read-outs and saved state not compared (two runs of the old build wrote a different number of lines)" ;;
     *) local U W2 LEFT=""
-       U=$(awk '$1 == "P" { n = n " " $2 } $1 == "S" { o = o ", the saved state" } $1 == "H" { o = o ", the program names" }
+       U=$(awk '$1 == "P" { n = n " " $2 } $1 == "S" { o = o ", the saved state" } $1 == "H" { o = o ", the program names" } $1 == "O" { o = o ", the outputs past the second" }
                 END { if (n != "") n = "parameters" n; else o = substr(o, 3); printf "%s%s", n, o }' "$OUT/bits/$T-unstable.txt")
        for W2 in old new; do   # the same kinds out of both files
          awk -v U="$OUT/bits/$T-unstable.txt" '
               BEGIN { while ((getline x < U) > 0) { split(x, q, " "); if (q[1] == "P") p[q[2]] = 1; else k[q[1]] = 1 } }
               $1 ~ /^[0-9]+$/ { if (!($1 in p)) print; next }
               $2 == "state:" { if (!("S" in k)) print; next }
+              $1 == "outputs" { if (!("O" in k)) print; next }
               { if (!("H" in k)) print }' \
            "$OUT/bits/$T-$W2.bin.txt" > "$OUT/bits/$T-$W2.cmp.txt"
        done

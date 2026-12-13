@@ -41,7 +41,10 @@ before it touches your code, so every choice fits the processor your plugin runs
 - **Registers.** The chip has 32 NEON registers. When one step of a loop holds far more values than
   that, the compiler spends most of its instructions moving them in and out of memory. Claude can
   write that one step in assembly, keep the bits the same, and leave the C++ in place for the 64-bit
-  models.
+  models. In one plugin that took 18 to 32 % off the time of the whole plugin.
+- **The order of the instructions.** The chip waits several cycles for each result, so the same
+  instructions in a better order run faster. A script searches for that order and checks that the math
+  is unchanged.
 - **The cache budget.** The data a block touches should fit in about 24 KB of the 32 KB L1 cache.
   Claude weighs a lookup table against plain math with that in mind.
 - **Float modes.** Claude knows which float mode the MPC host runs in, and how NEON and scalar code
@@ -127,6 +130,7 @@ Everything lives in `skills/mpc-plugin-optimize/`.
 | `SKILL.md` | The method: what Claude asks first, the measuring loop, when to stop. |
 | `ports.md` | What changes for a plugin with its own build: a port, several source files, an engine in another language. Claude reads it only then. |
 | `reference.md` | The guide: cycle costs timed on an MPC One+, compiler behavior, the cache budget, NEON rules, how CPU benches behave. Each figure carries a tag that says where it came from. |
+| `assembly.md` | How to write one hot step in assembly: when it pays, what each instruction costs, how to order them, how to prove it. Claude reads it only then. |
 | `scripts/preflight.sh` | Checks that your computer has the tools the other scripts need, proves they work together on a tiny plugin, and says how to get what is missing. |
 | `scripts/getlib.sh` | Copies the math library from your own MPC, so the counts and the sound check use the same functions your plugin does there. Optional. |
 | `scripts/count.sh` | Counts the instructions each audio block runs in the 32-bit ARM build, under an emulator, and reports how long the run has left. |
@@ -137,6 +141,8 @@ Everything lives in `skills/mpc-plugin-optimize/`.
 | `scripts/bitcheck.sh` | Proves two versions give the same output bits on 32-bit ARM, or shows where they differ and how large the difference is in dB. It also says where in the spectrum a difference sits and flags an added tone, and it compares the read-outs and the saved state. |
 | `scripts/drive.cpp` | The small host program behind the counts. On an MPC it becomes the timing bench. An events file holds a mode on, places a mode switch, or plays notes into an instrument. |
 | `scripts/devtime.sh` | Times an old and a new build on your MPC, alternating: the mean, the 99th percentile and the worst block, and whether each difference is real. |
+| `scripts/cycles.sh` | Reads the processor's own counters on your MPC and shows where it spends its cycles, by function and by instruction. |
+| `scripts/order.py` | Puts the instructions of an assembly block in a faster order, assigns the registers, and checks that the calculations are unchanged. |
 | `scripts/openmpc-bench.sh` | Fetches the CPU bench of the [Open MPC](https://github.com/open-mpc/mpc-vst-plugins) plugin catalog, builds it and runs it on your MPC, for the verdict that catalog uses. |
 
 The guide also stands alone as reading for anyone who writes DSP for these machines.
@@ -149,6 +155,7 @@ The guide also stands alone as reading for anyone who writes DSP for these machi
 - a checkout of the MPC Plugin SDK
 - to time on an MPC: `ssh` and `scp`, and an MPC with developer mode on
 - for the Open MPC bench: `curl` as well
+- for the cycle listing: `llvm-objdump` or `arm-linux-gnueabihf-objdump`; to order assembly: `python3`
 - optional: a copy of your MPC's math library, which `scripts/getlib.sh` makes
 
 `scripts/preflight.sh <sdk-dir>` checks the tools and says how to get any that are missing.

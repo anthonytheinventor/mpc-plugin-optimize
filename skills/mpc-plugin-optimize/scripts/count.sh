@@ -16,6 +16,7 @@
 # MPC_OPT_MARK=all counts the whole host block (events and parameter writes too), MPC_OPT_SKIP names
 # parameters the random sweep leaves alone; both are explained at the top of drive.cpp.
 # MPC_OPT_SILENT=1 feeds silence in place of noise (the idle scenario of an effect).
+# MPC_OPT_INPUT=stereo or music feeds separate noise in each channel, or a short piece of music.
 # MPC_OPT_BLOCK=32 runs blocks of 32 frames in place of 128 (1 to 512), to see what a small buffer costs.
 # It also builds drive-mpc and drive-mpc.so: the plugin as the SDK releases it, as a shared library,
 # with a small host. devtime.sh times that pair on an MPC. With a copy of the MPC's C library on this
@@ -32,7 +33,7 @@
 # depend on a timer thread; one that does (meters pushed from a thread, say) can differ by a few
 # dozen instructions in some blocks from run to run. It is a proxy for time on the device.
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '2,33p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,34p' "$0"; exit 2; }
 command -v qemu-arm > /dev/null || { echo "qemu-arm is needed (8.1 or later): preflight.sh lists what is missing and how to get it"; exit 2; }
 SDK=$1; SRC=$2; K=${3:-0}; BLOCKS=${4:-}; OUT=${5:-mpc-opt-out}
 [ -n "$BLOCKS" ] || { if [ "$K" -gt 0 ]; then BLOCKS=1000; else BLOCKS=400; fi; }
@@ -137,7 +138,7 @@ fi
 # What a run depends on, for the stamp that lets profile.sh reuse a count: the settings, the events
 # file, the program that ran, and what it was built from: which source file, the files beside it, the
 # SDK's framework and the compiler ("-" for a prebuilt program). The same lines are in both scripts.
-SETTINGS="$K $BLOCKS|${MPC_OPT_MARK:-} ${MPC_OPT_SKIP:-} ${MPC_OPT_SILENT:-} ${MPC_OPT_FZ:-} ${MPC_OPT_INPLACE:-} ${MPC_OPT_THREADS:-} ${MPC_OPT_BLOCK:-128} $LIBID|$(sha256sum < "${MPC_OPT_EVENTS:-/dev/null}" | cut -c1-16)"
+SETTINGS="$K $BLOCKS|${MPC_OPT_MARK:-} ${MPC_OPT_SKIP:-} ${MPC_OPT_SILENT:-} ${MPC_OPT_INPUT:-} ${MPC_OPT_FZ:-} ${MPC_OPT_INPLACE:-} ${MPC_OPT_THREADS:-} ${MPC_OPT_BLOCK:-128} $LIBID|$(sha256sum < "${MPC_OPT_EVENTS:-/dev/null}" | cut -c1-16)"
 SOURCES=-
 [ -n "${DRIVE_BIN:-}" ] || SOURCES=$({ readlink -f "$SRC"; ${ZIG:-zig} version; cat "$(dirname "$SRC")"/*.[ch]* "$HERE"/*.cpp "$HERE"/*.h "$HERE/mpclib.sh"; find "$SDK/framework" -type f | LC_ALL=C sort | xargs -d '\n' cat; } | sha256sum | cut -c1-16)
 echo "$SETTINGS|$(program_hash)|$SOURCES" > "$OUT/counts.stamp"
