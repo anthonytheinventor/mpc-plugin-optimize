@@ -99,8 +99,11 @@ Changing `vldm` to `vldr` alone took the first block only from 385 to 380.
 
 `order.py <block.txt> -o <header>` does this. The block is a text file with one instruction a line and
 named values in place of register numbers. The script searches for a good order with a small model of the
-processor, loads values again where that saves a register, gives out the registers, checks that the result
-still makes the same calculations, and writes a C macro. The comment at its top explains the format. Keep
+processor, loads values again where that saves a register, takes out copies of values nothing reads
+afterwards, gives out the registers, checks that the result still makes the same calculations, and writes a
+C macro. A generator may write copies freely: in one plugin, taking out those copies saved 3.6 to 5.1 %
+(device). It takes `vdiv` and `vsqrt` one lane at a time, with the divider starting one at a time as on the
+device. The comment at its top explains the format. Keep
 the block files and the command in the project, since the header is generated from them.
 
 ```cpp
@@ -132,6 +135,9 @@ the block files and the command in the project, since the header is generated fr
   independent work (next section). One already there has little to gain from its order: two versions of the
   model that disagreed by up to 22 % on the cycles gave orders that ran within 1 % of each other on six
   blocks, and within 3 % on a seventh. Remove instructions instead.
+- **But only instructions on the chain save time.** Where the model gives the searched orders before and
+  after a change the same cycles, the instructions removed only filled gaps beside the longest chain. In one
+  block 9 % fewer instructions saved 2 % (device), and the model had given both 544 cycles.
 - **Time a block alone** to see what it costs: a loop around the macro, with its pointers on memory filled
   with 1.0f and `nop` in place of each way out. The time does not depend on the values: a block took 313
   cycles that way and on its real state (device). On real state, put back the input each time, since a block
@@ -153,7 +159,10 @@ Ways to find independent work without changing a bit:
 
 - **Guess, and check meanwhile.** Where a test chooses between a short and a long way, take the way the
   last sample took and run the test beside its first part. If the guess was wrong, the block stores
-  nothing and the ordinary route runs. The last sample's choice was right 65 to 99 % of the time.
+  nothing and the ordinary route runs. The last sample's choice was right 65 to 99 % of the time. Time it
+  at the settings where the guess is most often wrong, since each wrong guess runs part of the short way
+  for nothing: in one plugin it lost 2.1 % where most samples took the long way. Taking the long way for the
+  next 64 samples after one needed it won that back (device).
 - **Several samples in one block, with a way out after each.** Store a sample's results before the next way
   out, so whoever takes over finds the state as if the samples had been done one by one.
 - **Do both and select.** Where the two channels need different ways, a mask keeps the right result in each

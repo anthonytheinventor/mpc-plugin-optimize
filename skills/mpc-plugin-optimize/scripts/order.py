@@ -22,6 +22,11 @@ THE BLOCK. One instruction a line, ; starts a comment. Values are named, one nam
     vstr sum, [$s, #8]
 Straight code that keeps its state in memory: no value comes in or goes out in a d register, and only
 d registers are used. q registers, post-increment, vldm and vstm are refused: write single vldr and vstr.
+A copy (vmov a, b) of a value that nobody reads afterwards is taken out: write copies freely.
+vdiv and vsqrt work on one lane and set only that lane of a new value:
+    vdiv.f32 q[0], n[1], d[1]    ; q[1] is not set
+    vdiv.f32 r[0], n[0], d[0]
+    vtrn.32 q, r                 ; q is now (q[0], r[0]); r is two lanes nobody should read
 Directives:
     @exit ne 9           leave the block: bne 9f. Nothing in a d register is there afterwards.
     @apart s out table   these pointers never overlap. Without it, a store stays in its place
@@ -39,7 +44,7 @@ import argparse, hashlib, os, re, subprocess, sys, tempfile, zlib
 from collections import Counter
 
 # kinds as in order.cpp
-CORE, FLOAT, BITS, LOAD, STORE, TOCORE = range(6)
+CORE, FLOAT, BITS, LOAD, STORE, TOCORE, DIVIDE = range(7)
 FLOATS = dict(vadd=5, vsub=5, vmax=5, vmin=5, vcvt=5, vrecpe=5, vrsqrte=5, vcgt=5, vcge=5, vclt=5, vcle=5, vceq=5,
               vacgt=5, vacge=5, vabd=5, vpadd=5, vpmax=5, vpmin=5, vmul=4, vrecps=8, vrsqrts=8,
               vmla=8, vmls=8, vfma=8, vfms=8)
@@ -49,6 +54,7 @@ BITOPS = dict(vabs=3, vneg=3, vand=3, vorr=3, veor=3, vbic=3, vorn=3, vmvn=3, vm
 SUMS = ('vmla', 'vmls', 'vfma', 'vfms')
 KEEPS = ('vbsl', 'vbit', 'vbif', 'vsra', 'vsli', 'vsri')           # read what they write
 SWAPS = ('vtrn', 'vuzp', 'vzip', 'vswp')                             # read and write both
+LANEOPS = dict(vdiv=18, vsqrt=17)                                     # VFP, one lane: the divider takes one at a time
 TWO = ('vabs', 'vneg', 'vmvn', 'vmov', 'vdup', 'vrev64', 'vcvt', 'vrecpe', 'vrsqrte')
 CORES = ('add', 'adds', 'sub', 'subs', 'rsb', 'and', 'ands', 'orr', 'orrs', 'eor', 'eors', 'bic', 'bics', 'lsl', 'lsr', 'asr', 'mov', 'movs', 'mvn')
 TESTS = ('cmp', 'cmn', 'tst', 'teq')
@@ -64,6 +70,7 @@ class Ins:
         self.kind, self.latency, self.sum = CORE, 1, 0
         self.reads, self.writes, self.total = [], [], None   # total: the running sum of a multiply-add
         self.lanes = set()                                   # values read one lane at a time
+        self.lanew = False                                   # sets one lane of a new value (LANEOPS)
         self.load = self.store = None                        # (pointer, offset, bytes)
         self.decode()
 
@@ -116,6 +123,11 @@ class Ins:
         if base in SWAPS:
             if len(named) != 2 or named[0] == named[1] or self.lanes: self.fail('two different values are needed')
             self.kind, self.latency = BITS, BITOPS[base]; self.reads = list(named); self.writes = list(named); return
+        if base in LANEOPS:
+            if op != base + '.f32' or len(ops) != (3 if base == 'vdiv' else 2) or not all(x.endswith(']') for x in ops) or len(named) != len(ops):
+                self.fail('one lane of each, e.g. vdiv.f32 q[0], n[1], d[1]')
+            self.kind, self.latency, self.lanew = DIVIDE, LANEOPS[base], True
+            self.reads, self.writes = named[1:], [named[0]]; return
         isfloat = '.f32' in op and base in FLOATS
         table = FLOATS if isfloat else BITOPS if base in BITOPS else WHOLE if re.search(r'\.[iusp]?(8|16|32)$', op) else {}
         if base not in table: self.fail('unknown instruction (add it to the tables in order.py, with its latency)')
@@ -142,9 +154,17 @@ def read(text):
         block.append(Ins(l, n))
     if not block: raise Bad('no instructions')
     have, moved = set(), set(w[1] for i in block for w in i.writes if w[0] == 'c')
+    half = {}                                # values with one lane set (by vdiv or vsqrt): which lane
     for i in block:
         for r in i.needs():
             if r[0] == 'd' and r not in have: i.fail('%s is read before it is set' % r[1])
+        for j, o in enumerate([] if i.exit else i.ops):
+            m = re.match(r'^([A-Za-z_]\w*)(?:\[([01])\])?$', o); x = m and ('d', m[1])
+            if not x or x not in half or (j == 0 and not i.lanew and x not in i.needs()): continue
+            if j == 0 and i.lanew: i.fail('%s already has a lane set: give each result its own name, and join two with vtrn.32' % m[1])
+            if i.op != 'vtrn.32' and m[2] != str(half[x]): i.fail('lane %d of %s is not set' % (1 - half[x], m[1]))
+        for x in i.writes: half.pop(x, None)
+        if i.lanew: half[i.writes[0]] = int(i.ops[0][-2])
         have |= set(i.writes)
     return block, apart, scratch, moved
 
@@ -192,6 +212,26 @@ def versions(block):
             w.append(cur[x])
         out.append((r, s, w))
     return out
+
+
+def copies(block, ver):
+    """takes out each copy (vmov a, b) of a value that nobody reads afterwards: a then names that value"""
+    alias, last = {}, {}
+    find = lambda v: find(alias[v]) if v in alias else v
+    for k, (r, s, _) in enumerate(ver):
+        for x in r + s: last[x] = k
+    reach = dict(last)                       # the last read of a value and of all its copies so far
+    keep = []
+    for k, (i, (r, s, w)) in enumerate(zip(block, ver)):
+        if (i.op == 'vmov' and len(i.ops) == 2 and i.kind == BITS and i.reads and i.reads[0][0] == 'd'
+                and '[' not in i.ops[1] and not i.lanes):
+            src, dst = find(r[0]), w[0]
+            if reach.get(src, -1) <= k:
+                if dst != src: alias[dst] = src; reach[src] = max(k, reach.get(dst, -1))
+                continue
+        keep.append(k)
+    fix = lambda v: [find(x) for x in v]
+    return [block[k] for k in keep], [tuple(fix(x) for x in ver[k]) for k in keep], len(block) - len(keep)
 
 
 def edges(block, ver, apart, scratch, moved):
@@ -242,6 +282,7 @@ def tool():
 def registers(block, ver, order):
     """d registers in one pass over the finished order. A value read by lane needs d0 to d15"""
     low = set(v for i, (r, s, _) in zip(block, ver) for x, v in zip(i.needs(), r + s) if x in i.lanes)
+    low |= set(v for i, (_, _, w) in zip(block, ver) if i.lanew for v in w)    # a lane written is an s register
     last = {}
     for t, k in enumerate(order):
         for x in sum(ver[k], []): last[x] = t
@@ -345,17 +386,19 @@ def main():
     written, apart, scratch, moved = read(open(a.file, encoding='utf-8').read())
     want = meaning(written, apart, scratch, moved)
     exe = tool()
-    def search(block, seconds):
-        ver = versions(block); E = edges(block, ver, apart, scratch, moved)
+    def search(block, ver, seconds):
+        E = edges(block, ver, apart, scratch, moved)
         r = subprocess.run([exe, str(a.seed), str(seconds), str(a.registers), str(a.places)], input=problem(block, ver, E), capture_output=True, text=True)
         if r.returncode: raise Bad('the search failed')
         return ver, r.stderr.strip().split('\n'), [list(map(int, l.split())) for l in r.stdout.split('\n') if l.strip()]
-    ver, notes, _ = search(written, 0)
+    ver, notes, _ = search(written, versions(written), 0)
     say('%d instructions as written. The model says %s' % (sum(not i.exit for i in written), notes[0].replace('as given: ', '')))
     if a.seconds <= 0: return 0
     block = reload(written, a.reload, apart, moved) if a.reload > 0 else written
+    block, ver, n = copies(block, versions(block))
+    if n: say('%d copies of values nobody reads afterwards taken out' % n)
     say('searching for %d seconds' % a.seconds)
-    ver, notes, orders = search(block, a.seconds)
+    ver, notes, orders = search(block, ver, a.seconds)
     if not orders:
         n = held(block, ver)
         raise Bad('no order found for %d d registers. As written, the block holds up to %d values it has worked out itself. ' % (a.registers, n) +
@@ -375,6 +418,7 @@ def main():
     o = ['/* %s: made by order.py from %s. Change that file, not this. */' % (name, os.path.basename(a.file)), '#define %s \\' % name]
     for l in lines:
         if l[0] == '@': l = 'b%s %sf' % tuple(l.split()[1:])
+        elif l.split('.')[0] in LANEOPS: l = re.sub(r'\bd(\d+)\[([01])\]', lambda m: 's%d' % (2 * int(m[1]) + int(m[2])), l)
         o.append('    "%s\\n" \\' % re.sub(r'\$(\w+)', r'%[\1]', l))
     o[-1] = o[-1][:-2]
     text = '\n'.join(o) + '\n'

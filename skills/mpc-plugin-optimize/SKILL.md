@@ -190,6 +190,8 @@ call every result a count, not a speedup.
      unit, the program names, and the saved state, at fixed points of the run and after a state is
      loaded back, the outputs past the second for a plugin that has them, and the sound that follows
      a loaded state. Those must be IDENTICAL too, unless the change was meant to alter a read-out.
+     Read-outs that differ between runs of the same build (a meter a thread writes) are left out and
+     named: check that each one named is such a read-out.
    - IDENTICAL is as fine as the samples the plugin hands the host. An engine that computes in
      16-bit integers gives float samples in whole steps of 1/32768, so the proof has 16-bit
      precision there, and a difference shows in whole steps (about -90 dB each). Check the engine's
@@ -345,8 +347,9 @@ They are in `scripts/` beside this file (in Claude Code, `${CLAUDE_SKILL_DIR}/sc
 Linux shell (WSL on Windows) with `zig`, `qemu-arm` 8.1 or later, `nm`, `readelf`, `awk` and
 `c++filt`, which `preflight.sh` checks. If `zig` is not on the path, set `ZIG="python3 -m ziglang"`
 with the SDK's zig environment active. When WSL is started from Git Bash, put `MSYS_NO_PATHCONV=1`
-in front of `wsl`, or Git Bash rewrites the `/mnt/c/...` paths. The comment at the top of each
-script lists its options; read it before the first use.
+in front of `wsl`, or Git Bash rewrites the `/mnt/c/...` paths. Put a loop for WSL in a script file and
+run that: written inline after `bash -c`, one ran every round with the first value. The comment at the
+top of each script lists its options; read it before the first use.
 
 **One output folder per scenario.** A scenario is one combination of `k`, block count, block size
 and events file: steady state, each heavy mode held on, the random-parameter run. A folder's build

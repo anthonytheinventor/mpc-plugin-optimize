@@ -195,6 +195,10 @@ at most 50 % (documented, bench source; section 14). Several instances multiply 
   overflow into them). Agreement on x86 is not proof: a rewrite that matched on x86 changed the output on
   ARM when one lane held a NaN (section 3). For a change that relies on a bound, also run a control that
   breaks the bound slightly; it must fail.
+- **The reverse holds too: run the plugin's own desktop tests.** Converting a float that may be NaN or out
+  of range to an integer is undefined in C++. ARM saturates and turns NaN into 0, while x86 gives INT_MIN
+  (documented). In one plugin a table index taken that way read before the table on x86 only: the arm32
+  check passed, and the project's memory test on the desktop caught it. Clamp before converting.
 
 **A counting and bench harness.** One small program includes the plugin's source, drives it the way a
 host does and marks each block. It serves three jobs: instruction counts per block under the emulator,

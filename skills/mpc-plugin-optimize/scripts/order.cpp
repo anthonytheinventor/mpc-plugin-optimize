@@ -7,6 +7,7 @@
 //
 // The model: two instructions enter per cycle, but a load or a store takes the room of one and a half.
 // 72 can be under way, one float operation on a d register starts per cycle and two bit operations do,
+// a divide or square root (one lane) starts when the divider is free, 2 cycles before the last one ends,
 // and <places> NEON instructions can wait for what they need before the next one holds up everything
 // behind it. Loads and stores run in the order written, 8 loads in 5 cycles or one store a cycle. The
 // latencies come from order.py. The room, the places and the latency of a load are the numbers that fit
@@ -22,7 +23,7 @@
 #include <thread>
 #include <vector>
 
-enum Kind { Core, Float, Bits, Load, Store, ToCore };
+enum Kind { Core, Float, Bits, Load, Store, ToCore, Divide };
 struct Item
 {
     int kind, latency, sum;             // sum: 2 = a multiply-add, 1 = a multiply (how early a multiply-add can take its result as the running sum)
@@ -42,9 +43,9 @@ struct Model
 {
     std::vector<float> ready, memory, ring;
     std::vector<int> madeBy;
-    std::vector<unsigned char> floats, bits;
+    std::vector<unsigned char> floats, bits, divider;
     int used = Top - 1;
-    Model() : ready((size_t)values + 1), memory((size_t)cells + 1), madeBy((size_t)values + 1), floats(Top), bits(Top) {}
+    Model() : ready((size_t)values + 1), memory((size_t)cells + 1), madeBy((size_t)values + 1), floats(Top), bits(Top), divider(Top) {}
     static int start(std::vector<unsigned char>& unit, float earliest, int cycles, int width)
     {
         int at = (int)std::ceil(earliest - 1e-3f);
@@ -63,6 +64,7 @@ struct Model
     {
         std::fill(floats.begin(), floats.begin() + used + 1, 0);
         std::fill(bits.begin(), bits.begin() + used + 1, 0);
+        std::fill(divider.begin(), divider.begin() + used + 1, 0);
         std::fill(ready.begin(), ready.end(), 0.0f);
         std::fill(memory.begin(), memory.end(), 0.0f);
         std::fill(madeBy.begin(), madeBy.end(), 0);
@@ -76,7 +78,7 @@ struct Model
             {
                 const Item& i = items[(size_t)k];
                 clock = std::max(clock + (i.kind == Load || i.kind == Store ? 0.75f : 0.5f), ring[(size_t)head]);
-                const bool neon = i.kind == Float || i.kind == Bits || i.kind == ToCore;
+                const bool neon = i.kind == Float || i.kind == Bits || i.kind == ToCore || i.kind == Divide;
                 float* place = std::min_element(waiting, waiting + places);
                 if (neon) clock = std::max(clock, *place);
                 float st = clock + 1.0f;
@@ -89,6 +91,7 @@ struct Model
                     case Float:  at = start(floats, st, 1, 1); break;
                     case Bits:   at = start(bits, st, 1, 2); break;
                     case ToCore: at = start(bits, st, 4, 2); break;
+                    case Divide: at = start(divider, st, i.latency - 2, 1); break;
                     case Load:   st = std::max(st, memoryUnit); memoryUnit = st + 0.625f; at = (int)std::ceil(st - 1e-3f); break;
                     case Store:  { const float from = std::max(clock + 1.0f, memoryUnit); memoryUnit = from + 1.0f; at = (int)std::ceil(from - 1e-3f); break; }
                     default:     at = (int)st; break;
